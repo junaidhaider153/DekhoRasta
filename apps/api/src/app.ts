@@ -6,15 +6,20 @@ export interface CreateAppOptions {
   corsOrigin: string;
 }
 
+export function normalizeOrigin(origin: string): string {
+  return origin.trim().replace(/\/+$/, "");
+}
+
 export function createApp(options: CreateAppOptions): express.Express {
   const app = express();
+  const normalizedOrigin = normalizeOrigin(options.corsOrigin);
 
   app.set("trust proxy", 1);
   app.disable("x-powered-by");
 
   app.use(
     cors({
-      origin: options.corsOrigin,
+      origin: [normalizedOrigin],
       credentials: false,
     })
   );

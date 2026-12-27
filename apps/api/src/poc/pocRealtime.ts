@@ -100,7 +100,7 @@ export function attachPocRealtime(
     PocSocketData
   >(httpServer, {
     cors: {
-      origin: options.corsOrigin,
+      origin: [options.corsOrigin],
       credentials: false,
     },
     maxHttpBufferSize: MAX_HTTP_BUFFER_SIZE_BYTES,

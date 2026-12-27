@@ -81,8 +81,10 @@ export default function PocMapPage() {
   const socketRef = useRef<Socket | null>(null);
   const trackerRef = useRef<GeoTracker | null>(null);
 
-  const styleUrl = process.env.NEXT_PUBLIC_MAP_STYLE_URL ?? DEFAULT_STYLE_URL;
-  const socketUrl = process.env.NEXT_PUBLIC_SOCKET_URL ?? "http://localhost:4000";
+  const styleUrl = (process.env.NEXT_PUBLIC_MAP_STYLE_URL ?? DEFAULT_STYLE_URL).trim();
+  const socketUrl = (process.env.NEXT_PUBLIC_SOCKET_URL ?? "http://localhost:4000")
+    .trim()
+    .replace(/\/+$/, "");
 
   // Read #k=<POC_KEY> once from hash fragment, strip it immediately, and detect in-app webviews.
   useEffect(() => {
