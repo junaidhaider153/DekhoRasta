@@ -1,0 +1,52 @@
+name: RastaLive CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  quality-gate:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgis/postgis:16-3.4-alpine
+        env:
+          POSTGRES_USER: rastalive
+          POSTGRES_PASSWORD: rastalive_dev
+          POSTGRES_DB: rastalive_bootstrap # Prisma creates the clean `rastalive` DB
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U rastalive -d rastalive_bootstrap"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://rastalive:rastalive_dev@localhost:5432/rastalive
+      PUBLIC_WEB_URL: http://localhost:3000
+      SESSION_JWT_SECRET: ci-only-session-secret-not-for-production-0000
+      INVITE_HMAC_SECRET: ci-only-invite-secret-not-for-production-00000
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: ".nvmrc"
+          cache: "pnpm" # requires a committed pnpm-lock.yaml (ticket T0.1)
+      - name: Verify Documentation, Prisma 7 & Security Invariants
+        run: node scripts/check_consistency.mjs
+      - name: Install Dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Apply Migrations & Generate Prisma Client
+        run: |
+          if [ -d database/prisma/migrations ] && [ -n "$(ls -A database/prisma/migrations)" ]; then pnpm db:deploy; fi
+          pnpm db:generate
+      - name: Lint
+        run: pnpm run lint
+      - name: Typecheck
+        run: pnpm run typecheck
+      - name: Unit Tests
+        run: pnpm run test:unit
+      - name: Integration Tests
+        run: pnpm run test:integration
+      - name: Build
+        run: pnpm run build

@@ -1,0 +1,32 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Builds & caches
+.next/
+dist/
+build/
+coverage/
+.turbo/
+*.tsbuildinfo
+
+# Prisma 7 generated client
+apps/api/src/generated/
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+
+# Logs & test artifacts
+*.log
+npm-debug.log*
+pnpm-debug.log*
+playwright-report/
+test-results/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Note: DO NOT gitignore .agents/ — Antigravity requires .agents/rules/ and .agents/skills/!

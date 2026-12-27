@@ -1,0 +1,275 @@
+import { z } from "zod";
+
+export const TripModeSchema = z.enum(["CONVOY", "GUIDE_ME", "SAFE_TRIP"]);
+export const TripRoomStatusSchema = z.enum([
+  "CREATED",
+  "ACTIVE",
+  "ALERTED",
+  "COMPLETED",
+  "EXPIRED",
+  "KILLED",
+]);
+export const ParticipantRoleSchema = z.enum([
+  "CREATOR",
+  "TRAVELER",
+  "GUIDE",
+  "VIEWER",
+  "GUARDIAN",
+]);
+export const VehicleTypeSchema = z.enum([
+  "CAR",
+  "BIKE",
+  "VAN",
+  "BUS",
+  "RICKSHAW",
+  "WALKING",
+  "OTHER",
+]);
+export const FlareTypeSchema = z.enum([
+  "CHAI",
+  "FUEL",
+  "PUNCTURE",
+  "TRAFFIC",
+  "WAIT_UP",
+  "REACHED",
+  "EMERGENCY",
+]);
+export const FlareStatusSchema = z.enum(["ACTIVE", "RESOLVED", "EXPIRED"]);
+export const SafetyAlertTypeSchema = z.enum([
+  "OFF_ROUTE",
+  "UNPLANNED_STOP",
+  "LOW_BATTERY",
+  "SIGNAL_LOST",
+  "MANUAL_EMERGENCY",
+]);
+export const FreshnessStateSchema = z.enum([
+  "LIVE",
+  "WEAK_SIGNAL",
+  "STALE",
+  "RECONNECTING",
+  "DISCONNECTED",
+  "ENDED",
+]);
+
+export const ErrorCodeSchema = z.enum([
+  "VALIDATION_ERROR",
+  "UNAUTHORIZED",
+  "FORBIDDEN",
+  "TRIP_NOT_FOUND",
+  "TRIP_ENDED",
+  "SHORT_CODE_FORBIDDEN",
+  "ROOM_CAPACITY_REACHED",
+  "PIN_LIMIT_REACHED",
+  "RATE_LIMITED",
+  "ROUTING_UNAVAILABLE",
+  "MODE_NOT_AVAILABLE",
+  "INVITE_INVALID",
+  "PARTICIPANT_REMOVED",
+  "INTERNAL_ERROR",
+]);
+
+export const ErrorEnvelopeSchema = z.object({
+  error: z.object({
+    code: ErrorCodeSchema,
+    message: z.string(),
+    details: z.record(z.string(), z.unknown()).optional(),
+  }),
+});
+
+export const LatLngSchema = z.object({
+  lat: z.number().finite().min(-90).max(90),
+  lng: z.number().finite().min(-180).max(180),
+});
+
+// --- REST Request Bodies ---
+
+export const CreateTripBodySchema = z.object({
+  mode: TripModeSchema,
+  title: z.string().trim().min(2).max(120),
+  creatorDisplayName: z.string().trim().min(1).max(40),
+  vehicleType: VehicleTypeSchema.default("CAR"),
+  vehicleInfo: z.string().trim().max(40).optional(),
+  ttlHours: z.number().int().min(1).max(24).default(4),
+  destination: z
+    .object({
+      label: z.string().trim().min(1).max(160),
+      lat: z.number().finite().min(-90).max(90),
+      lng: z.number().finite().min(-180).max(180),
+    })
+    .optional(),
+});
+
+/** Same alphabet as configs/trip_policy.yaml `short_code_alphabet`. */
+export const ShortCodeSchema = z
+  .string()
+  .trim()
+  .toUpperCase()
+  .regex(/^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{6}$/);
+
+const hasOneCredential = (v: { inviteToken?: string | undefined; shortCode?: string | undefined }) =>
+  Boolean(v.inviteToken) !== Boolean(v.shortCode);
+const oneCredentialMessage = { message: "Send exactly one of inviteToken or shortCode" };
+
+export const PreviewTripBodySchema = z
+  .object({
+    inviteToken: z.string().min(20).max(128).optional(),
+    shortCode: ShortCodeSchema.optional(),
+  })
+  .refine(hasOneCredential, oneCredentialMessage);
+
+export const PreviewTripResponseSchema = z.object({
+  mode: TripModeSchema,
+  title: z.string(),
+  expiresAt: z.string().datetime(),
+  serverTime: z.string().datetime(),
+});
+
+// GUIDE and GUARDIAN are NEVER client-selectable: the server derives them from the invite purpose.
+export const JoinTripBodySchema = z
+  .object({
+    inviteToken: z.string().min(20).max(128).optional(),
+    shortCode: ShortCodeSchema.optional(),
+    displayName: z.string().trim().min(1).max(40),
+    requestedRole: z.enum(["TRAVELER", "VIEWER"]).default("TRAVELER"),
+    vehicleType: VehicleTypeSchema.default("CAR"),
+    vehicleInfo: z.string().trim().max(40).optional(),
+  })
+  .refine(hasOneCredential, oneCredentialMessage);
+
+export const CreateInviteBodySchema = z.object({
+  purpose: z.enum(["GENERAL_JOIN", "GUIDE_JOIN", "SAFE_TRIP_GUARDIAN"]),
+  label: z.string().trim().max(40).optional(),
+  useLimit: z.number().int().min(1).max(50).optional(),
+  /** true = revoke earlier invites of this purpose and issue a new short code. */
+  rotate: z.boolean().default(false),
+});
+
+export const EndTripBodySchema = z.object({
+  action: z.enum(["COMPLETE", "KILL"]),
+});
+
+// --- Domain Snapshots & Responses ---
+
+export const CreateInviteResponseSchema = z.object({
+  inviteId: z.string().uuid(),
+  inviteUrl: z.string().url(),
+  shortCode: z.string().length(6).nullable(),
+});
+
+export const ParticipantLocationDtoSchema = z.object({
+  participantId: z.string().uuid(),
+  lat: z.number().min(-90).max(90),
+  lng: z.number().min(-180).max(180),
+  accuracyM: z.number().nonnegative(),
+  speedMps: z.number().nullable(),
+  headingDeg: z.number().min(0).max(360).nullable(),
+  batteryPct: z.number().int().min(0).max(100).nullable(),
+  sequence: z.number().int().nonnegative(),
+  capturedAt: z.string().datetime(),
+  receivedAt: z.string().datetime(),
+});
+
+export const ParticipantDtoSchema = z.object({
+  id: z.string().uuid(),
+  displayName: z.string(),
+  role: ParticipantRoleSchema,
+  vehicleType: VehicleTypeSchema,
+  vehicleInfo: z.string().nullable(),
+  isOnline: z.boolean(),
+  lastSeenAt: z.string().datetime(),
+  location: ParticipantLocationDtoSchema.nullable(),
+});
+
+export const RoadFlareDtoSchema = z.object({
+  id: z.string().uuid(),
+  roomId: z.string().uuid(),
+  participantId: z.string().uuid(),
+  displayName: z.string(),
+  flareType: FlareTypeSchema,
+  lat: z.number().min(-90).max(90),
+  lng: z.number().min(-180).max(180),
+  note: z.string().nullable(),
+  status: FlareStatusSchema,
+  createdAt: z.string().datetime(),
+  expiresAt: z.string().datetime(),
+});
+
+export const GuideWaypointDtoSchema = z.object({
+  id: z.string().uuid(),
+  roomId: z.string().uuid(),
+  createdById: z.string().uuid(),
+  label: z.string().max(40),
+  lat: z.number().min(-90).max(90),
+  lng: z.number().min(-180).max(180),
+  active: z.boolean(),
+  createdAt: z.string().datetime(),
+  expiresAt: z.string().datetime(),
+});
+
+export const SafetyAlertDtoSchema = z.object({
+  id: z.string().uuid(),
+  roomId: z.string().uuid(),
+  participantId: z.string().uuid(),
+  alertType: SafetyAlertTypeSchema,
+  status: z.enum(["OPEN", "ACKNOWLEDGED", "RESOLVED", "DISMISSED"]),
+  advisoryMessage: z.string(),
+  createdAt: z.string().datetime(),
+});
+
+export const TripSnapshotSchema = z.object({
+  roomId: z.string().uuid(),
+  mode: TripModeSchema,
+  title: z.string(),
+  shortCode: z.string().length(6).nullable(), // null for SAFE_TRIP and for every non-creator
+  status: TripRoomStatusSchema,
+  version: z.number().int().positive(),
+  destination: z
+    .object({
+      label: z.string(),
+      lat: z.number(),
+      lng: z.number(),
+    })
+    .nullable(),
+  viewerCount: z.number().int().nonnegative(),
+  participants: z.array(ParticipantDtoSchema),
+  activeFlares: z.array(RoadFlareDtoSchema),
+  activeGuidePins: z.array(GuideWaypointDtoSchema),
+  activeSafetyAlerts: z.array(SafetyAlertDtoSchema),
+  expiresAt: z.string().datetime(),
+  serverTime: z.string().datetime(),
+});
+
+export const CreateTripResponseSchema = z.object({
+  roomId: z.string().uuid(),
+  participantId: z.string().uuid(),
+  sessionToken: z.string().min(1),
+  shortCode: z.string().length(6).nullable(),
+  inviteUrl: z.string().url(),
+  snapshot: TripSnapshotSchema,
+});
+
+export const JoinTripResponseSchema = z.object({
+  roomId: z.string().uuid(),
+  participantId: z.string().uuid(),
+  sessionToken: z.string().min(1),
+  snapshot: TripSnapshotSchema,
+});
+
+export const RemoveParticipantResponseSchema = z.object({
+  removedParticipantId: z.string().uuid(),
+  action: z.enum(["REMOVED", "LEFT"]),
+  /** Non-null when creator removes a member and general invite + shortCode rotate; null on self-leave or SAFE_TRIP. */
+  rotatedInvite: CreateInviteResponseSchema.nullable(),
+});
+
+export type TripMode = z.infer<typeof TripModeSchema>;
+export type TripRoomStatus = z.infer<typeof TripRoomStatusSchema>;
+export type ParticipantRole = z.infer<typeof ParticipantRoleSchema>;
+export type FlareType = z.infer<typeof FlareTypeSchema>;
+export type FreshnessState = z.infer<typeof FreshnessStateSchema>;
+export type TripSnapshot = z.infer<typeof TripSnapshotSchema>;
+export type ParticipantDto = z.infer<typeof ParticipantDtoSchema>;
+export type ParticipantLocationDto = z.infer<typeof ParticipantLocationDtoSchema>;
+export type RoadFlareDto = z.infer<typeof RoadFlareDtoSchema>;
+export type GuideWaypointDto = z.infer<typeof GuideWaypointDtoSchema>;
+export type RemoveParticipantResponse = z.infer<typeof RemoveParticipantResponseSchema>;

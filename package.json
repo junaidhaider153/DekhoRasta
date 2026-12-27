@@ -1,0 +1,38 @@
+{
+  "name": "rastalive-monorepo",
+  "version": "1.4.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.34.10",
+  "pnpm": {
+    "onlyBuiltDependencies": ["@prisma/engines", "prisma", "esbuild", "sharp"]
+  },
+  "description": "RastaLive — Ephemeral multi-user live convoy, co-pilot guiding, and trip-safety platform",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24.11.0 <27.0.0",
+    "pnpm": ">=10.0.0"
+  },
+  "scripts": {
+    "check:docs": "node scripts/check_consistency.mjs",
+    "dev": "pnpm --parallel --filter @rastalive/api --filter @rastalive/web dev",
+    "build": "pnpm -r build",
+    "lint": "pnpm -r --if-present lint",
+    "typecheck": "pnpm -r --if-present typecheck",
+    "test:unit": "pnpm -r --if-present test:unit",
+    "test:integration": "pnpm -r --if-present test:integration",
+    "gate": "node scripts/check_consistency.mjs && pnpm run lint && pnpm run typecheck && pnpm run test:unit",
+    "db:create-init": "prisma migrate dev --create-only --name init",
+    "db:embed-invariants": "node scripts/embed_invariants.mjs",
+    "db:init": "node scripts/init_db.mjs",
+    "db:migrate": "prisma migrate dev",
+    "db:deploy": "prisma migrate deploy",
+    "db:generate": "prisma generate",
+    "db:studio": "prisma studio"
+  },
+  "devDependencies": {
+    "typescript": "~5.9.0",
+    "prisma": "~7.10.1",
+    "dotenv": "^16.4.0"
+  }
+}

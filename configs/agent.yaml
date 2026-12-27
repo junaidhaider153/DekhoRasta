@@ -1,0 +1,22 @@
+# RastaLive AI Trip Co-Pilot & Safety Triage Agent Config (STRICTLY PHASE 4 / POST-MVP — ADR-014)
+# In Phases 0-3, enabled MUST remain false. Zero LLM calls on live GPS streams in MVP.
+version: "1.0"
+
+post_mvp_copilot_agent:
+  enabled: false                                           # MUST remain false through Phases 0-3
+  phase_gate: "Phase 4"
+  framework: "vercel-ai-sdk-v7"                            # Apache-2.0 TypeScript `ai` + `@ai-sdk/mcp`
+  requires_explicit_room_opt_in: true
+  store_raw_location_history: false                        # Uses ephemeral room summary snapshot only
+  capabilities:
+    plain_language_guardian_status_bilingual: true         # English / Urdu / Roman Urdu status digest
+    false_alarm_anomaly_context_helper: true               # Explains off-route/stop vs road flares
+    structured_b2b_trip_incident_summary: true             # For Phase 3+ tour/van coordinators
+    autonomous_emergency_dispatch: false                   # NEVER auto-calls emergency services
+    autonomous_kill_room: false                            # Human traveler ALWAYS controls Kill Room
+  guardrails:
+    all_mcp_tools_read_only: true
+    require_tool_approval_for_mutations: true
+    abstain_on_stale_location: true
+    max_tool_steps: 4
+    zero_fabricated_coordinates_or_etas: true

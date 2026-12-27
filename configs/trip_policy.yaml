@@ -1,0 +1,51 @@
+# RastaLive Room Lifecycle, Security, Roles & Rate-Limit Policy (Single Source of Truth)
+version: "1.0"
+
+room:
+  default_ttl_hours: 4
+  max_ttl_hours: 24
+  short_code_length: 6
+  short_code_alphabet: "ABCDEFGHJKLMNPQRSTUVWXYZ23456789" # Ambiguous chars (0,O,1,I) omitted
+  # SAFE_TRIP is strictly forbidden from short codes (ADR-007 + DB CHECK)
+  short_code_allowed_modes: ["CONVOY", "GUIDE_ME"]
+  # Modes the API will create. SAFE_TRIP is added only when the Phase 2 native sender ships (ADR-016).
+  enabled_modes: ["CONVOY"]                                # T1.11 adds GUIDE_ME once pins exist
+  ended_room_tombstone_hours: 24                           # Then the room row is hard-deleted (cascade)
+  expiry_sweep_interval_sec: 60
+  invite_token_bytes: 24                                   # 192-bit cryptographic entropy
+  max_display_name_length: 40
+  max_vehicle_info_length: 40
+  max_guide_pin_label_length: 40
+  max_active_guide_pins_per_room: 3
+  flare_default_ttl_minutes: 15
+  flare_emergency_ttl_minutes: 60                          # EMERGENCY stays until resolved or 60 min
+  guide_pin_ttl_minutes: 30
+  safety_alert_retention_hours: 24
+
+capacity_initial_caps:
+  convoy_max_senders: 15                                   # Broaden to 30/50 ONLY after load gate passes
+  guide_me_max_senders: 5
+  safe_trip_max_senders: 1
+  safe_trip_max_guardians: 5
+  max_viewers_per_room: 20
+  max_active_rooms: 200                                    # Abuse/cost guard for the single API instance
+
+credentials:
+  participant_jwt_ttl_hours: 24                            # Bounded by room.expires_at
+  jwt_algorithm: "HS256"                                   # Verify with this algorithm only
+  invite_hmac_algorithm: "sha256"
+
+rate_limits:
+  create_trip_per_ip_per_minute: 10
+  short_code_lookup_per_ip_per_minute: 20
+  join_trip_per_ip_per_minute: 30                          # Also covers /trips/preview
+  short_code_failures_global_per_minute: 100               # Brute-force circuit breaker across all IPs
+  location_update_max_per_participant_per_10s: 6
+  flare_create_per_participant_per_minute: 6
+  guide_pin_create_per_guide_per_minute: 10
+
+emergency_shortcuts_pakistan:
+  # User-initiated tel: helpers only — NEVER certified emergency dispatch
+  police: "15"
+  rescue: "1122"
+  motorway_police: "130"

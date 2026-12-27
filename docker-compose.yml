@@ -1,0 +1,35 @@
+services:
+  postgres:
+    image: postgis/postgis:16-3.4-alpine
+    container_name: rastalive-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: rastalive
+      POSTGRES_PASSWORD: rastalive_dev
+      # The postgis image pre-installs extra extensions into POSTGRES_DB, which makes Prisma report drift.
+      # So this is a throwaway name: Prisma creates the clean `rastalive` database from DATABASE_URL.
+      POSTGRES_DB: rastalive_bootstrap
+    ports:
+      - "5432:5432"
+    volumes:
+      - rastalive_pgdata:/var/lib/postgresql/data
+      # NOTE: Do NOT mount ./database/sql into /docker-entrypoint-initdb.d — tables do not exist
+      # at container init and mounting index SQL there will crash-loop Postgres.
+      # Embed PostGIS + partial/check invariants into the initial Prisma migration via `pnpm db:init`.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rastalive -d rastalive_bootstrap"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # Optional Redis for multi-node Socket.IO scaling (deferred in Phase 1 per ADR-005/ADR-006)
+  redis:
+    image: redis:7-alpine
+    container_name: rastalive-redis
+    profiles: ["scale"]
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+
+volumes:
+  rastalive_pgdata:
