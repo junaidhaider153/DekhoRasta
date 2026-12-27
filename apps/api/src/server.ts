@@ -3,6 +3,7 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createApp } from "./app";
+import { attachPocRealtime } from "./poc/pocRealtime";
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.resolve(currentDir, "../../../.env") });
@@ -18,9 +19,16 @@ function parsePort(raw: string | undefined, fallback: number): number {
 
 const port = parsePort(process.env.PORT ?? process.env.API_PORT, 4000);
 const corsOrigin = process.env.CORS_ORIGIN ?? "http://localhost:3000";
+const pocKey = process.env.POC_KEY;
+
+if (!pocKey || pocKey.trim().length === 0) {
+  console.warn("POC_KEY is not configured; PoC socket connections will be rejected.");
+}
 
 const app = createApp({ corsOrigin });
 const server = http.createServer(app);
+// Phase 0 only: remove with apps/api/src/poc/ in T1.3.
+const pocRealtime = attachPocRealtime(server, { corsOrigin, pocKey });
 
 server.listen(port, "0.0.0.0", () => {
   console.log(`RastaLive API listening on http://0.0.0.0:${port}`);
@@ -28,8 +36,10 @@ server.listen(port, "0.0.0.0", () => {
 
 function shutdown(signal: string): void {
   console.log(`Received ${signal}; shutting down RastaLive API...`);
-  server.close(() => {
-    process.exit(0);
+  void pocRealtime.close().finally(() => {
+    server.close(() => {
+      process.exit(0);
+    });
   });
 }
 
