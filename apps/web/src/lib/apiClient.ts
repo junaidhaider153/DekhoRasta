@@ -1,0 +1,235 @@
+import {
+  CreateTripBodySchema,
+  CreateTripResponseSchema,
+  ErrorCodeSchema,
+  ErrorEnvelopeSchema,
+  JoinTripBodySchema,
+  JoinTripResponseSchema,
+  PreviewTripBodySchema,
+  PreviewTripResponseSchema,
+  TripSnapshotSchema,
+  type TripSnapshot,
+} from "@rastalive/contracts";
+import type { z } from "zod";
+
+export type ApiErrorCode = z.infer<typeof ErrorCodeSchema> | "NETWORK_ERROR";
+
+export class ApiClientError extends Error {
+  public readonly status: number;
+  public readonly code: ApiErrorCode;
+
+  constructor(status: number, code: ApiErrorCode, message: string) {
+    super(message);
+    this.name = "ApiClientError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export interface UiErrorState {
+  title: string;
+  description: string;
+  clearSession: boolean;
+  recoverable: boolean;
+}
+
+/**
+ * Maps API/Socket error codes to explicit user-facing recovery states per CLIENT_SPEC.md §7.
+ */
+export function mapErrorToUiState(code: ApiErrorCode | string): UiErrorState {
+  switch (code) {
+    case "INVITE_INVALID":
+      return {
+        title: "Invite link is invalid or expired",
+        description:
+          "This invite link may have been rotated, revoked, or expired. Ask the trip organiser for a fresh link or 6-character code.",
+        clearSession: false,
+        recoverable: false,
+      };
+    case "TRIP_NOT_FOUND":
+      return {
+        title: "Trip room not found",
+        description:
+          "Check the 6-character code and try again, or ask the organiser for a new invite link.",
+        clearSession: true,
+        recoverable: false,
+      };
+    case "TRIP_ENDED":
+      return {
+        title: "This trip has ended",
+        description:
+          "The organiser ended this trip or its temporary link expired. All live locations have been cleared.",
+        clearSession: true,
+        recoverable: false,
+      };
+    case "PARTICIPANT_REMOVED":
+      return {
+        title: "Removed from trip",
+        description:
+          "You are no longer an active member of this trip room. Ask the organiser if you need a new invite.",
+        clearSession: true,
+        recoverable: false,
+      };
+    case "ROOM_CAPACITY_REACHED":
+      return {
+        title: "Trip room is full",
+        description:
+          "This trip room has reached its current participant limit. Try joining as View Only or ask the organiser.",
+        clearSession: false,
+        recoverable: true,
+      };
+    case "SHORT_CODE_FORBIDDEN":
+      return {
+        title: "Private link required",
+        description:
+          "This trip mode does not accept 6-character codes. Ask the traveler for their private invite link.",
+        clearSession: false,
+        recoverable: false,
+      };
+    case "MODE_NOT_AVAILABLE":
+      return {
+        title: "Mode not available yet",
+        description: "Only Convoy mode is active in this release.",
+        clearSession: false,
+        recoverable: true,
+      };
+    case "UNAUTHORIZED":
+    case "FORBIDDEN":
+      return {
+        title: "Session no longer valid",
+        description:
+          "Your access to this trip room is no longer valid. Ask the organiser for an invite link or code to join.",
+        clearSession: true,
+        recoverable: false,
+      };
+    case "RATE_LIMITED":
+      return {
+        title: "Too many requests",
+        description: "Please wait a moment and try again.",
+        clearSession: false,
+        recoverable: true,
+      };
+    case "NETWORK_ERROR":
+      return {
+        title: "You appear to be offline",
+        description:
+          "Could not reach DekhoRasta servers. Check your mobile data or Wi-Fi connection and retry.",
+        clearSession: false,
+        recoverable: true,
+      };
+    default:
+      return {
+        title: "Something went wrong",
+        description: "Please try again or return to the home screen.",
+        clearSession: false,
+        recoverable: true,
+      };
+  }
+}
+
+export function getApiBaseUrl(): string {
+  return (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000")
+    .trim()
+    .replace(/\/+$/, "");
+}
+
+async function requestJson<T>(
+  path: string,
+  init: RequestInit,
+  schema: z.ZodType<T>
+): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(`${getApiBaseUrl()}${path}`, {
+      ...init,
+      headers: {
+        "Content-Type": "application/json",
+        ...(init.headers ?? {}),
+      },
+    });
+  } catch {
+    throw new ApiClientError(0, "NETWORK_ERROR", "Unable to reach the DekhoRasta API.");
+  }
+
+  let json: unknown = null;
+  try {
+    json = await res.json();
+  } catch {
+    // Non-JSON response handled below.
+  }
+
+  if (!res.ok) {
+    const parsedErr = ErrorEnvelopeSchema.safeParse(json);
+    if (parsedErr.success) {
+      throw new ApiClientError(
+        res.status,
+        parsedErr.data.error.code,
+        parsedErr.data.error.message
+      );
+    }
+    const fallbackCode: ApiErrorCode =
+      res.status === 401
+        ? "UNAUTHORIZED"
+        : res.status === 403
+          ? "FORBIDDEN"
+          : res.status === 404
+            ? "TRIP_NOT_FOUND"
+            : res.status === 409
+              ? "ROOM_CAPACITY_REACHED"
+              : res.status === 410
+                ? "TRIP_ENDED"
+                : res.status === 429
+                  ? "RATE_LIMITED"
+                  : "INTERNAL_ERROR";
+    throw new ApiClientError(res.status, fallbackCode, "Request failed.");
+  }
+
+  return schema.parse(json);
+}
+
+export async function createTrip(
+  input: z.input<typeof CreateTripBodySchema>
+): Promise<z.infer<typeof CreateTripResponseSchema>> {
+  const body = CreateTripBodySchema.parse(input);
+  return requestJson(
+    "/api/v1/trips",
+    { method: "POST", body: JSON.stringify(body) },
+    CreateTripResponseSchema
+  );
+}
+
+export async function previewTrip(
+  input: z.input<typeof PreviewTripBodySchema>
+): Promise<z.infer<typeof PreviewTripResponseSchema>> {
+  const body = PreviewTripBodySchema.parse(input);
+  return requestJson(
+    "/api/v1/trips/preview",
+    { method: "POST", body: JSON.stringify(body) },
+    PreviewTripResponseSchema
+  );
+}
+
+export async function joinTrip(
+  input: z.input<typeof JoinTripBodySchema>
+): Promise<z.infer<typeof JoinTripResponseSchema>> {
+  const body = JoinTripBodySchema.parse(input);
+  return requestJson(
+    "/api/v1/trips/join",
+    { method: "POST", body: JSON.stringify(body) },
+    JoinTripResponseSchema
+  );
+}
+
+export async function getTripState(
+  roomId: string,
+  sessionToken: string
+): Promise<TripSnapshot> {
+  return requestJson(
+    `/api/v1/trips/${encodeURIComponent(roomId)}/state`,
+    {
+      method: "GET",
+      headers: { Authorization: `Bearer ${sessionToken}` },
+    },
+    TripSnapshotSchema
+  );
+}

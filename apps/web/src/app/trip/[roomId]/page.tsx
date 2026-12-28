@@ -1,0 +1,914 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import Link from "next/link";
+import { useParams } from "next/navigation";
+import type { Socket } from "socket.io-client";
+import {
+  ClientToServerEvents,
+  LocationClearedEventSchema,
+  ParticipantStatusEventSchema,
+  ServerToClientEvents,
+  ShortCodeSchema,
+  TripErrorPayloadSchema,
+  TripLocationEventSchema,
+  TripStateEventSchema,
+  TripTerminalEventSchema,
+  classifyAccuracy,
+  googleMapsDeepLink,
+  haversineMeters,
+  type ParticipantDto,
+  type TripSnapshot,
+} from "@rastalive/contracts";
+import { LiveTripMap } from "@/components/LiveTripMap";
+import { ShareInviteModal } from "@/components/ShareInviteModal";
+import {
+  ApiClientError,
+  getTripState,
+  mapErrorToUiState,
+  type UiErrorState,
+} from "@/lib/apiClient";
+import {
+  GeoTracker,
+  detectInAppWebview,
+  type GeoTrackerStatus,
+  type LocationUpdatePayload,
+} from "@/lib/geoTracker";
+import { computeDualAges, formatDirectDistance } from "@/lib/mapHelpers";
+import {
+  canRoleShareLocation,
+  clearCreatorInviteCache,
+  clearRoomSession,
+  normalizeShortCodeInput,
+  readCreatorInviteCache,
+  readRoomSession,
+  updateRoomSessionSequence,
+  type RoomSessionRecord,
+} from "@/lib/sessionStorage";
+import { createTripSocket, isTerminalSocketError } from "@/lib/socketClient";
+
+const DEFAULT_STYLE_URL = "https://tiles.openfreemap.org/styles/liberty";
+
+type ConnectionBadge = "CONNECTING" | "LIVE" | "RECONNECTING" | "OFFLINE";
+
+const INITIAL_GEO_STATUS: GeoTrackerStatus = {
+  state: "IDLE",
+  wakeLockActive: false,
+  hasValidFix: false,
+  accuracyTier: null,
+  lastAccuracyM: null,
+  needsPreciseLocation: false,
+  errorMessage: null,
+  lastSequence: 0,
+};
+
+export default function TripRoomPage() {
+  const params = useParams<{ roomId: string }>();
+  const roomId = typeof params.roomId === "string" ? params.roomId : "";
+
+  const [session, setSession] = useState<RoomSessionRecord | null>(null);
+  const [sessionChecked, setSessionChecked] = useState(false);
+  const [creatorInviteUrl, setCreatorInviteUrl] = useState<string | null>(null);
+  const [creatorShortCode, setCreatorShortCode] = useState<string | null>(null);
+  const [shareModalOpen, setShareModalOpen] = useState(false);
+
+  const [snapshot, setSnapshot] = useState<TripSnapshot | null>(null);
+  const [participantsById, setParticipantsById] = useState<Record<string, ParticipantDto>>({});
+  const [viewerCount, setViewerCount] = useState(0);
+  const [referenceParticipantId, setReferenceParticipantId] = useState<string | null>(null);
+
+  const [connectionBadge, setConnectionBadge] = useState<ConnectionBadge>("CONNECTING");
+  const [terminalError, setTerminalError] = useState<UiErrorState | null>(null);
+  const [transientError, setTransientError] = useState<string | null>(null);
+
+  const [serverOffsetMs, setServerOffsetMs] = useState(0);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [geoStatus, setGeoStatus] = useState<GeoTrackerStatus>(INITIAL_GEO_STATUS);
+  const [inAppBrowser, setInAppBrowser] = useState<string | null>(null);
+  const [copiedCurrentLink, setCopiedCurrentLink] = useState(false);
+
+  // Fallback 6-char code box when landing on /trip/[roomId] without a saved session
+  const [fallbackCode, setFallbackCode] = useState("");
+  const [fallbackCodeError, setFallbackCodeError] = useState<string | null>(null);
+
+  const serverOffsetRef = useRef(0);
+  const hasConnectedOnceRef = useRef(false);
+  const socketRef = useRef<Socket | null>(null);
+  const trackerRef = useRef<GeoTracker | null>(null);
+
+  const styleUrl = (process.env.NEXT_PUBLIC_MAP_STYLE_URL ?? DEFAULT_STYLE_URL).trim();
+
+  // Restore saved session strictly from localStorage on mount (CLIENT_SPEC.md §2).
+  useEffect(() => {
+    setInAppBrowser(detectInAppWebview(navigator.userAgent));
+    if (!roomId) {
+      setSessionChecked(true);
+      return;
+    }
+
+    const stored = readRoomSession(roomId);
+    const cachedInvite = readCreatorInviteCache(roomId);
+    setSession(stored);
+    setCreatorInviteUrl(stored?.inviteUrl ?? cachedInvite?.inviteUrl ?? null);
+    setCreatorShortCode(stored?.shortCode ?? cachedInvite?.shortCode ?? null);
+    setSessionChecked(true);
+  }, [roomId]);
+
+  // 1-second UI tick driving both receivedAt connection age and capturedAt GPS age.
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // Track browser online/offline state honestly.
+  useEffect(() => {
+    const onOffline = () => setConnectionBadge("OFFLINE");
+    const onOnline = () => {
+      if (socketRef.current?.connected) {
+        setConnectionBadge("LIVE");
+      } else {
+        setConnectionBadge("RECONNECTING");
+      }
+    };
+    window.addEventListener("offline", onOffline);
+    window.addEventListener("online", onOnline);
+    return () => {
+      window.removeEventListener("offline", onOffline);
+      window.removeEventListener("online", onOnline);
+    };
+  }, []);
+
+  const applySnapshot = useCallback((nextSnap: TripSnapshot) => {
+    const serverTimeMs = Date.parse(nextSnap.serverTime);
+    if (Number.isFinite(serverTimeMs)) {
+      const offset = serverTimeMs - Date.now();
+      serverOffsetRef.current = offset;
+      setServerOffsetMs(offset);
+    }
+
+    setSnapshot(nextSnap);
+    setViewerCount(nextSnap.viewerCount);
+    if (nextSnap.shortCode) {
+      setCreatorShortCode(nextSnap.shortCode);
+    }
+
+    const nextMap: Record<string, ParticipantDto> = {};
+    for (const participant of nextSnap.participants) {
+      nextMap[participant.id] = participant;
+    }
+    setParticipantsById(nextMap);
+  }, []);
+
+  const handleTerminalExit = useCallback(
+    (code: string) => {
+      trackerRef.current?.stop({ emitStop: false });
+      trackerRef.current = null;
+      if (socketRef.current) {
+        socketRef.current.removeAllListeners();
+        socketRef.current.disconnect();
+        socketRef.current = null;
+      }
+      const uiState = mapErrorToUiState(code);
+      if (uiState.clearSession && roomId) {
+        clearRoomSession(roomId);
+        clearCreatorInviteCache(roomId);
+      }
+      setTerminalError(uiState);
+    },
+    [roomId]
+  );
+
+  const handleLocalEmit = useCallback(
+    (payload: LocationUpdatePayload) => {
+      if (!session) return;
+      updateRoomSessionSequence(session.roomId, payload.sequence);
+
+      const receivedAt = new Date(Date.now() + serverOffsetRef.current).toISOString();
+      setParticipantsById((prev) => {
+        const existing = prev[session.participantId];
+        if (!existing) return prev;
+        return {
+          ...prev,
+          [session.participantId]: {
+            ...existing,
+            isOnline: true,
+            lastSeenAt: receivedAt,
+            location: {
+              participantId: session.participantId,
+              lat: payload.lat,
+              lng: payload.lng,
+              accuracyM: payload.accuracyM,
+              speedMps: payload.speedMps ?? null,
+              headingDeg: payload.headingDeg ?? null,
+              batteryPct: payload.batteryPct ?? null,
+              sequence: payload.sequence,
+              capturedAt: payload.capturedAt,
+              receivedAt,
+            },
+          },
+        };
+      });
+    },
+    [session]
+  );
+
+  // Fetch initial state + connect authenticated Socket.IO once session is loaded.
+  useEffect(() => {
+    if (!session || !roomId) return;
+
+    let cancelled = false;
+    hasConnectedOnceRef.current = false;
+    setConnectionBadge("CONNECTING");
+    setTransientError(null);
+
+    const socket = createTripSocket({
+      roomId: session.roomId,
+      token: session.sessionToken,
+    });
+    socketRef.current = socket;
+
+    const tracker = canRoleShareLocation(session.role)
+      ? new GeoTracker({
+          socket: {
+            volatile: {
+              emit: (event, payload) => {
+                socket.volatile.emit(event, payload);
+              },
+            },
+            emit: (event) => {
+              socket.emit(event);
+            },
+          },
+          getServerOffsetMs: () => serverOffsetRef.current,
+          storageKey: `rl:seq:${session.roomId}`,
+          initialMinSequence: session.lastSequence,
+          onStatusChange: (nextStatus) => setGeoStatus(nextStatus),
+          onLocalEmit: handleLocalEmit,
+          onVisibilityResume: () => {
+            if (!socket.connected) {
+              socket.connect();
+            } else {
+              socket.emit(ClientToServerEvents.TRIP_RESYNC, {});
+            }
+          },
+        })
+      : null;
+    trackerRef.current = tracker;
+
+    // Fetch authoritative REST state immediately so map hydrates even before WS finishes.
+    void getTripState(session.roomId, session.sessionToken)
+      .then((initialSnap) => {
+        if (cancelled) return;
+        applySnapshot(initialSnap);
+        const selfMember = initialSnap.participants.find((p) => p.id === session.participantId);
+        if (selfMember?.location && tracker) {
+          tracker.syncSequenceFloor(selfMember.location.sequence);
+        }
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        if (err instanceof ApiClientError) {
+          const ui = mapErrorToUiState(err.code);
+          if (ui.clearSession) {
+            handleTerminalExit(err.code);
+          } else {
+            setTransientError(`${ui.title}: ${ui.description}`);
+          }
+        }
+      });
+
+    // Visibility resume resync even for viewers or paused senders.
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible" && socketRef.current) {
+        if (!socketRef.current.connected) {
+          socketRef.current.connect();
+        } else {
+          socketRef.current.emit(ClientToServerEvents.TRIP_RESYNC, {});
+        }
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+
+    socket.on("connect", () => {
+      setConnectionBadge("LIVE");
+      setTransientError(null);
+      if (hasConnectedOnceRef.current) {
+        socket.emit(ClientToServerEvents.TRIP_RESYNC, {});
+      }
+      hasConnectedOnceRef.current = true;
+    });
+
+    socket.on("disconnect", () => {
+      setConnectionBadge(navigator.onLine ? "RECONNECTING" : "OFFLINE");
+    });
+
+    socket.on("connect_error", (err) => {
+      if (isTerminalSocketError(err.message)) {
+        handleTerminalExit(err.message);
+        return;
+      }
+      setConnectionBadge(navigator.onLine ? "RECONNECTING" : "OFFLINE");
+      setTransientError("Connection interrupted. Reconnecting automatically...");
+    });
+
+    socket.on(ServerToClientEvents.TRIP_STATE, (raw: unknown) => {
+      const parsed = TripStateEventSchema.safeParse(raw);
+      if (!parsed.success) return;
+      applySnapshot(parsed.data.snapshot);
+      const selfMember = parsed.data.snapshot.participants.find(
+        (p) => p.id === session.participantId
+      );
+      if (selfMember?.location && tracker) {
+        tracker.syncSequenceFloor(selfMember.location.sequence);
+      }
+    });
+
+    socket.on(ServerToClientEvents.TRIP_LOCATION, (raw: unknown) => {
+      const parsed = TripLocationEventSchema.safeParse(raw);
+      if (!parsed.success) return;
+
+      const serverTsMs = Date.parse(parsed.data.serverTimestamp);
+      if (Number.isFinite(serverTsMs)) {
+        const offset = serverTsMs - Date.now();
+        serverOffsetRef.current = offset;
+        setServerOffsetMs(offset);
+      }
+
+      const loc = parsed.data.location;
+      setParticipantsById((prev) => {
+        const existing = prev[loc.participantId];
+        if (!existing) {
+          socket.emit(ClientToServerEvents.TRIP_RESYNC, {});
+          return prev;
+        }
+        return {
+          ...prev,
+          [loc.participantId]: {
+            ...existing,
+            isOnline: true,
+            lastSeenAt: loc.receivedAt,
+            location: loc,
+          },
+        };
+      });
+    });
+
+    socket.on(ServerToClientEvents.LOCATION_CLEARED, (raw: unknown) => {
+      const parsed = LocationClearedEventSchema.safeParse(raw);
+      if (!parsed.success) return;
+      const { participantId } = parsed.data;
+      setParticipantsById((prev) => {
+        const existing = prev[participantId];
+        if (!existing) return prev;
+        return {
+          ...prev,
+          [participantId]: { ...existing, location: null },
+        };
+      });
+    });
+
+    socket.on(ServerToClientEvents.PARTICIPANT_STATUS, (raw: unknown) => {
+      const parsed = ParticipantStatusEventSchema.safeParse(raw);
+      if (!parsed.success) return;
+      const ev = parsed.data;
+      setViewerCount(ev.viewerCount);
+
+      if (
+        ev.participantId === session.participantId &&
+        (ev.membership === "REMOVED" || ev.membership === "LEFT")
+      ) {
+        handleTerminalExit("PARTICIPANT_REMOVED");
+        return;
+      }
+
+      setParticipantsById((prev) => {
+        if (ev.membership === "LEFT" || ev.membership === "REMOVED") {
+          const next = { ...prev };
+          delete next[ev.participantId];
+          return next;
+        }
+        const existing = prev[ev.participantId];
+        return {
+          ...prev,
+          [ev.participantId]: {
+            id: ev.participantId,
+            displayName: ev.displayName,
+            role: ev.role,
+            vehicleType: ev.vehicleType,
+            vehicleInfo: existing?.vehicleInfo ?? null,
+            isOnline: ev.isOnline,
+            lastSeenAt: ev.lastSeenAt,
+            location: existing?.location ?? null,
+          },
+        };
+      });
+    });
+
+    socket.on(ServerToClientEvents.TRIP_ENDED, (raw: unknown) => {
+      const parsed = TripTerminalEventSchema.safeParse(raw);
+      if (parsed.success) {
+        handleTerminalExit("TRIP_ENDED");
+      }
+    });
+
+    socket.on(ServerToClientEvents.TRIP_KILLED, (raw: unknown) => {
+      const parsed = TripTerminalEventSchema.safeParse(raw);
+      if (parsed.success) {
+        handleTerminalExit("TRIP_ENDED");
+      }
+    });
+
+    socket.on(ServerToClientEvents.ERROR, (raw: unknown) => {
+      const parsed = TripErrorPayloadSchema.safeParse(raw);
+      if (!parsed.success) return;
+      if (isTerminalSocketError(parsed.data.code)) {
+        handleTerminalExit(parsed.data.code);
+        return;
+      }
+      setTransientError(`${parsed.data.code}: ${parsed.data.message}`);
+    });
+
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", handleVisibility);
+      tracker?.stop();
+      trackerRef.current = null;
+      socket.removeAllListeners();
+      socket.disconnect();
+      socketRef.current = null;
+    };
+  }, [session, roomId, applySnapshot, handleLocalEmit, handleTerminalExit]);
+
+  const handleStartSharing = useCallback(() => {
+    setTransientError(null);
+    trackerRef.current?.start();
+  }, []);
+
+  const handleStopSharing = useCallback(() => {
+    trackerRef.current?.stop();
+    if (!session) return;
+    setParticipantsById((prev) => {
+      const existing = prev[session.participantId];
+      if (!existing) return prev;
+      return {
+        ...prev,
+        [session.participantId]: { ...existing, location: null },
+      };
+    });
+  }, [session]);
+
+  const handleOpenGoogleMaps = useCallback(
+    (lat: number, lng: number) => {
+      const isSharing = geoStatus.state === "STARTING" || geoStatus.state === "SHARING";
+      if (isSharing) {
+        const confirmed = window.confirm(
+          "Your location pauses while you are in another app (like Google Maps). Open directions anyway?"
+        );
+        if (!confirmed) return;
+      }
+      window.open(googleMapsDeepLink(lat, lng), "_blank", "noopener,noreferrer");
+    },
+    [geoStatus.state]
+  );
+
+  const handleCopyInviteForBrowser = useCallback(async () => {
+    const targetUrl = creatorInviteUrl ?? window.location.href;
+    try {
+      await navigator.clipboard.writeText(targetUrl);
+      setCopiedCurrentLink(true);
+      setTimeout(() => setCopiedCurrentLink(false), 2500);
+    } catch {
+      setTransientError("Unable to copy link automatically.");
+    }
+  }, [creatorInviteUrl]);
+
+  function handleFallbackCodeSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setFallbackCodeError(null);
+    const parsed = ShortCodeSchema.safeParse(normalizeShortCodeInput(fallbackCode));
+    if (!parsed.success) {
+      setFallbackCodeError("Enter a valid 6-character code (A–Z, 2–9; no 0, O, 1, I).");
+      return;
+    }
+    window.location.assign(`/join#c=${encodeURIComponent(parsed.data)}`);
+  }
+
+  const participants = useMemo(() => {
+    return Object.values(participantsById).sort((a, b) => {
+      if (session && a.id === session.participantId) return -1;
+      if (session && b.id === session.participantId) return 1;
+      return a.displayName.localeCompare(b.displayName);
+    });
+  }, [participantsById, session]);
+
+  const activeReference = useMemo(() => {
+    if (referenceParticipantId) {
+      const found = participants.find(
+        (p) => p.id === referenceParticipantId && p.location !== null
+      );
+      if (found) return found;
+    }
+    if (session) {
+      const selfEntry = participants.find(
+        (p) => p.id === session.participantId && p.location !== null
+      );
+      if (selfEntry) return selfEntry;
+    }
+    return participants.find((p) => p.location !== null) ?? null;
+  }, [participants, referenceParticipantId, session]);
+
+  if (!sessionChecked) {
+    return (
+      <main className="flex min-h-dvh items-center justify-center bg-slate-950 p-6 text-sm text-slate-300">
+        Loading DekhoRasta trip room...
+      </main>
+    );
+  }
+
+  // CLIENT_SPEC.md §2: Direct link to /trip/[roomId] with no saved session -> never call state API.
+  if (!session) {
+    return (
+      <main className="mx-auto flex min-h-dvh max-w-md flex-col justify-center px-4 py-8">
+        <div className="rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-xl">
+          <div className="text-xs font-semibold uppercase tracking-wider text-emerald-400">
+            DekhoRasta
+          </div>
+          <h1 className="mt-1 text-xl font-bold text-slate-50">
+            Ask the organiser for an invite link
+          </h1>
+          <p className="mt-2 text-sm text-slate-300">
+            Trip room links are private to joined members. Ask the organiser to share the invite
+            link or enter their 6-character join code below.
+          </p>
+
+          <form onSubmit={handleFallbackCodeSubmit} className="mt-5 space-y-3">
+            <input
+              type="text"
+              maxLength={6}
+              autoCapitalize="characters"
+              value={fallbackCode}
+              onChange={(e) => {
+                setFallbackCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ""));
+                setFallbackCodeError(null);
+              }}
+              placeholder="K7M4P9"
+              aria-label="6-character join code"
+              className="min-h-[50px] w-full rounded-xl border border-slate-700 bg-slate-950 px-4 text-center font-mono text-xl font-bold tracking-[0.25em] text-slate-50 placeholder:text-slate-600 focus:border-emerald-500 focus:outline-none"
+            />
+            {fallbackCodeError ? (
+              <p className="text-xs text-red-300">{fallbackCodeError}</p>
+            ) : null}
+            <button
+              type="submit"
+              className="min-h-[48px] w-full rounded-xl bg-emerald-600 px-4 text-sm font-semibold text-white hover:bg-emerald-500"
+            >
+              Join with Code
+            </button>
+          </form>
+
+          <div className="mt-4 text-center">
+            <Link href="/" className="text-xs font-medium text-slate-400 hover:text-slate-200">
+              ← Back to DekhoRasta Home
+            </Link>
+          </div>
+        </div>
+      </main>
+    );
+  }
+
+  // Terminal recovery screen (TRIP_ENDED, PARTICIPANT_REMOVED, UNAUTHORIZED, FORBIDDEN).
+  if (terminalError) {
+    return (
+      <main className="mx-auto flex min-h-dvh max-w-md flex-col justify-center px-4 py-8">
+        <div className="rounded-2xl border border-red-900/60 bg-slate-900 p-6 text-center shadow-xl">
+          <div className="text-xs font-semibold uppercase tracking-wider text-red-400">
+            DekhoRasta
+          </div>
+          <h1 className="mt-2 text-xl font-bold text-slate-50">{terminalError.title}</h1>
+          <p className="mt-2 text-sm text-slate-300">{terminalError.description}</p>
+          <Link
+            href="/"
+            className="mt-5 inline-flex min-h-[48px] w-full items-center justify-center rounded-xl bg-emerald-600 px-5 text-sm font-semibold text-white hover:bg-emerald-500"
+          >
+            Return to DekhoRasta Home
+          </Link>
+        </div>
+      </main>
+    );
+  }
+
+  const isCreator = session.role === "CREATOR";
+  const canShare = canRoleShareLocation(session.role);
+  const isSharingActive = geoStatus.state === "STARTING" || geoStatus.state === "SHARING";
+  const effectiveShortCode = snapshot?.shortCode ?? creatorShortCode;
+  const effectiveExpiresAt = snapshot?.expiresAt ?? session.expiresAt;
+
+  return (
+    <div className="flex h-dvh w-full flex-col bg-slate-950 text-slate-100">
+      {/* Top Compact Bar */}
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/95 px-3 py-2 sm:px-4">
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <span className="truncate text-sm font-bold tracking-tight text-slate-50">
+              {snapshot?.title ?? "DekhoRasta Convoy"}
+            </span>
+            <span
+              className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                connectionBadge === "LIVE"
+                  ? "bg-emerald-950 text-emerald-300 ring-1 ring-emerald-500/40"
+                  : connectionBadge === "OFFLINE"
+                    ? "bg-red-950 text-red-300 ring-1 ring-red-500/40"
+                    : "bg-amber-950 text-amber-300 ring-1 ring-amber-500/40"
+              }`}
+            >
+              {connectionBadge}
+            </span>
+          </div>
+          <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
+            <span>{participants.length} in convoy</span>
+            <span>·</span>
+            <span title="Server-verified live viewers watching this trip">
+              👁 {viewerCount} watching
+            </span>
+            {effectiveShortCode ? (
+              <>
+                <span>·</span>
+                <span className="font-mono text-emerald-300">Code: {effectiveShortCode}</span>
+              </>
+            ) : null}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {isCreator ? (
+            <button
+              type="button"
+              onClick={() => setShareModalOpen(true)}
+              className="min-h-[40px] rounded-lg bg-emerald-600 px-3.5 text-xs font-semibold text-white hover:bg-emerald-500"
+            >
+              Share / QR
+            </button>
+          ) : null}
+          <Link
+            href="/"
+            className="inline-flex min-h-[40px] items-center rounded-lg border border-slate-700 bg-slate-950 px-3 text-xs font-medium text-slate-300 hover:bg-slate-800"
+          >
+            Home
+          </Link>
+        </div>
+      </header>
+
+      {/* Destination Banner with 1-tap Google Maps handoff (CLIENT_SPEC.md §4 pause confirmation) */}
+      {snapshot?.destination ? (
+        <div className="flex items-center justify-between gap-2 border-b border-amber-800/40 bg-amber-950/30 px-3 py-1.5 text-xs sm:px-4">
+          <span className="truncate text-amber-100">
+            <strong className="font-semibold text-amber-300">Destination:</strong>{" "}
+            {snapshot.destination.label}
+          </span>
+          <button
+            type="button"
+            onClick={() =>
+              handleOpenGoogleMaps(snapshot.destination!.lat, snapshot.destination!.lng)
+            }
+            className="shrink-0 rounded-md border border-amber-500/40 bg-amber-900/50 px-2.5 py-1 text-[11px] font-semibold text-amber-100 hover:bg-amber-800/60"
+          >
+            Open in Google Maps
+          </button>
+        </div>
+      ) : null}
+
+      {/* Honest foreground disclosure while sharing (ADR-001 / CLIENT_SPEC.md §4) */}
+      {isSharingActive ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-900/60 bg-emerald-950/40 px-3 py-1.5 text-xs text-emerald-100 sm:px-4">
+          <span>
+            Keep this screen open to share your location (browser pauses when locked or switched).
+          </span>
+          <div className="flex items-center gap-1.5 text-[11px]">
+            <span className="rounded bg-slate-900/80 px-2 py-0.5 text-emerald-300">
+              {geoStatus.wakeLockActive ? "Screen awake" : "Wake Lock unavailable"}
+            </span>
+            {geoStatus.lastAccuracyM !== null ? (
+              <span className="rounded bg-slate-900/80 px-2 py-0.5 text-slate-200">
+                ±{Math.round(geoStatus.lastAccuracyM)}m
+                {geoStatus.accuracyTier === "APPROXIMATE" ? " approx" : ""}
+              </span>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
+      {/* In-app browser warning */}
+      {inAppBrowser ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-700/50 bg-amber-950/60 px-3 py-1.5 text-xs text-amber-100 sm:px-4">
+          <span>
+            Opened in <strong>{inAppBrowser}</strong>. Open in Chrome or Safari for reliable GPS.
+          </span>
+          <button
+            type="button"
+            onClick={() => void handleCopyInviteForBrowser()}
+            className="rounded border border-amber-400/50 bg-amber-900/60 px-2.5 py-1 text-[11px] font-medium text-amber-100 hover:bg-amber-800/70"
+          >
+            {copiedCurrentLink ? "Copied!" : "Copy link"}
+          </button>
+        </div>
+      ) : null}
+
+      {/* Precise Location guidance */}
+      {geoStatus.needsPreciseLocation ? (
+        <div className="border-b border-amber-700/60 bg-amber-950/80 px-3 py-2 text-xs text-amber-100 sm:px-4">
+          <div className="font-semibold">Turn on Precise Location</div>
+          <p className="mt-0.5 text-amber-200/90">
+            Fixes are coarser than 500m. <strong>Android Chrome:</strong> Site settings → Location
+            → <em>Use precise location</em>. <strong>iOS Safari:</strong> Settings → Privacy &amp;
+            Security → Location Services → Safari Websites → <em>Precise Location ON</em>.
+          </p>
+        </div>
+      ) : null}
+
+      {/* Permission Denied recovery steps */}
+      {geoStatus.state === "PERMISSION_DENIED" ? (
+        <div className="border-b border-red-800/70 bg-red-950/80 px-3 py-2 text-xs text-red-100 sm:px-4">
+          <div className="font-semibold">Location Permission Denied</div>
+          <p className="mt-0.5 text-red-200/90">
+            <strong>Android Chrome:</strong> Tap the tune/lock icon in the address bar →
+            Permissions → Location → Allow, then tap <em>Share my location</em>.{" "}
+            <strong>iOS Safari:</strong> Settings → Privacy &amp; Security → Location Services →
+            Safari Websites → While Using the App, then reload.
+          </p>
+        </div>
+      ) : null}
+
+      {geoStatus.errorMessage && geoStatus.state !== "PERMISSION_DENIED" ? (
+        <div className="border-b border-amber-900/60 bg-amber-950/60 px-3 py-1.5 text-xs text-amber-200 sm:px-4">
+          {geoStatus.errorMessage}
+        </div>
+      ) : null}
+
+      {transientError ? (
+        <div className="border-b border-amber-900/60 bg-amber-950/70 px-3 py-1.5 text-xs text-amber-200 sm:px-4">
+          {transientError}
+        </div>
+      ) : null}
+
+      {/* Full-Bleed Map Viewport */}
+      <div className="relative min-h-0 flex-1">
+        <LiveTripMap
+          participants={participants}
+          nowMs={nowMs}
+          serverOffsetMs={serverOffsetMs}
+          styleUrl={styleUrl}
+          referenceParticipantId={activeReference?.id ?? null}
+          destination={snapshot?.destination ?? null}
+        />
+      </div>
+
+      {/* Bottom Convoy Tray (Share/Stop toggle + Participant Strip with Direct distance) */}
+      <section
+        aria-label="Convoy controls and participants"
+        className="border-t border-slate-800 bg-slate-900/95 px-3 py-2.5 sm:px-4"
+      >
+        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+          {canShare ? (
+            isSharingActive ? (
+              <button
+                type="button"
+                onClick={handleStopSharing}
+                className="min-h-[52px] flex-1 rounded-xl border border-red-500/60 bg-red-950/80 px-4 text-sm font-semibold text-red-100 transition hover:bg-red-900/80 sm:max-w-xs"
+              >
+                {geoStatus.state === "STARTING" ? "Acquiring GPS... · Stop" : "Stop Sharing Location"}
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={connectionBadge === "OFFLINE"}
+                onClick={handleStartSharing}
+                className="min-h-[52px] flex-1 rounded-xl bg-emerald-600 px-4 text-sm font-semibold text-white shadow transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50 sm:max-w-xs"
+              >
+                Share My Location
+              </button>
+            )
+          ) : (
+            <div className="inline-flex min-h-[44px] items-center rounded-xl border border-slate-700 bg-slate-950 px-3.5 text-xs font-medium text-slate-300">
+              View-only mode · GPS sharing disabled for viewers
+            </div>
+          )}
+
+          <div className="text-[11px] text-slate-400">
+            Tap any car to measure <strong className="text-slate-200">Direct distance</strong>
+          </div>
+        </div>
+
+        <div className="flex gap-2 overflow-x-auto pb-1">
+          {participants.map((p) => {
+            const loc = p.location;
+            const ages = loc ? computeDualAges(loc, nowMs, serverOffsetMs) : null;
+            const accTier = loc ? classifyAccuracy(loc.accuracyM, false) : null;
+            const isSelf = p.id === session.participantId;
+            const isReference = activeReference?.id === p.id;
+            const directDistanceLabel =
+              loc && activeReference?.location && !isReference
+                ? formatDirectDistance(
+                    haversineMeters(
+                      activeReference.location.lat,
+                      activeReference.location.lng,
+                      loc.lat,
+                      loc.lng
+                    )
+                  )
+                : isReference && loc
+                  ? "Reference"
+                  : "—";
+
+            return (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => setReferenceParticipantId(p.id)}
+                className={`flex min-w-[210px] shrink-0 flex-col gap-1 rounded-xl border px-3 py-2 text-left text-xs transition ${
+                  isReference
+                    ? "border-emerald-500/60 bg-slate-950"
+                    : "border-slate-800 bg-slate-950/70 hover:border-slate-700"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate font-semibold text-slate-100">
+                    {p.displayName}
+                    {isSelf ? " (You)" : ""}
+                  </span>
+                  <span className="shrink-0 font-mono text-[11px] text-slate-300">
+                    {directDistanceLabel}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-1.5 text-[10px] text-slate-400">
+                  <span>{p.role}</span>
+                  <span>·</span>
+                  <span>{p.vehicleType}</span>
+                  {p.vehicleInfo ? (
+                    <>
+                      <span>·</span>
+                      <span className="truncate">{p.vehicleInfo}</span>
+                    </>
+                  ) : null}
+                </div>
+
+                {loc && ages ? (
+                  <div className="flex flex-wrap items-center gap-1 text-[11px]">
+                    <span
+                      className={`rounded px-1.5 py-0.5 font-medium ${
+                        ages.freshness === "LIVE"
+                          ? "bg-emerald-950 text-emerald-300"
+                          : ages.freshness === "WEAK_SIGNAL"
+                            ? "bg-amber-950 text-amber-300"
+                            : "bg-red-950 text-red-300"
+                      }`}
+                    >
+                      {ages.freshness} ({Math.round(ages.connectionAgeSec)}s)
+                    </span>
+
+                    {ages.positionStale ? (
+                      <span className="rounded bg-red-950 px-1.5 py-0.5 font-medium text-red-200">
+                        GPS not updating ({Math.round(ages.positionAgeSec)}s)
+                      </span>
+                    ) : (
+                      <span className="text-slate-400">
+                        Fix {Math.round(ages.positionAgeSec)}s ago
+                      </span>
+                    )}
+
+                    {accTier === "APPROXIMATE" || accTier === "DEGRADED" ? (
+                      <span className="rounded bg-slate-800 px-1.5 py-0.5 text-amber-200">
+                        {accTier.toLowerCase()} (±{Math.round(loc.accuracyM)}m)
+                      </span>
+                    ) : null}
+                  </div>
+                ) : (
+                  <div className="text-[11px] text-slate-500">
+                    {p.role === "VIEWER"
+                      ? p.isOnline
+                        ? "Watching live"
+                        : "Viewer offline"
+                      : p.isOnline
+                        ? "No GPS fix yet"
+                        : "Offline"}
+                  </div>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      <ShareInviteModal
+        open={shareModalOpen}
+        onClose={() => setShareModalOpen(false)}
+        title={snapshot?.title ?? "DekhoRasta Convoy"}
+        inviteUrl={creatorInviteUrl}
+        shortCode={effectiveShortCode}
+        expiresAt={effectiveExpiresAt}
+      />
+    </div>
+  );
+}

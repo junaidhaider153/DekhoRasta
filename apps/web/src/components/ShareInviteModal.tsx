@@ -1,0 +1,151 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import QRCode from "qrcode";
+
+export interface ShareInviteModalProps {
+  open: boolean;
+  onClose: () => void;
+  title: string;
+  inviteUrl: string | null;
+  shortCode: string | null;
+  expiresAt: string;
+}
+
+export function ShareInviteModal({
+  open,
+  onClose,
+  title,
+  inviteUrl,
+  shortCode,
+  expiresAt,
+}: ShareInviteModalProps) {
+  const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
+  const [copiedTarget, setCopiedTarget] = useState<"link" | "code" | null>(null);
+
+  useEffect(() => {
+    if (!open || !inviteUrl) {
+      setQrDataUrl(null);
+      return;
+    }
+
+    let cancelled = false;
+    void QRCode.toDataURL(inviteUrl, {
+      width: 240,
+      margin: 2,
+      color: { dark: "#0f172a", light: "#ffffff" },
+    })
+      .then((url) => {
+        if (!cancelled) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setQrDataUrl(null);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open, inviteUrl]);
+
+  const handleCopy = useCallback(async (text: string, target: "link" | "code") => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedTarget(target);
+      setTimeout(() => setCopiedTarget(null), 2500);
+    } catch {
+      // Ignore clipboard failures on restricted contexts.
+    }
+  }, []);
+
+  if (!open) return null;
+
+  const formattedExpiry = Number.isFinite(Date.parse(expiresAt))
+    ? new Date(expiresAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+    : expiresAt;
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Share trip invite"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-xs"
+    >
+      <div className="w-full max-w-md rounded-2xl border border-slate-700 bg-slate-900 p-5 shadow-2xl">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-semibold text-slate-50">Invite Convoy Members</h2>
+            <p className="mt-0.5 text-xs text-slate-400">
+              {title} · Temporary invite expires around {formattedExpiry}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
+          >
+            Close
+          </button>
+        </div>
+
+        <div className="mt-4 space-y-4">
+          {shortCode ? (
+            <div className="rounded-xl border border-slate-800 bg-slate-950 p-3.5 text-center">
+              <div className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+                6-Character Join Code
+              </div>
+              <div className="mt-1 font-mono text-3xl font-bold tracking-[0.25em] text-emerald-400">
+                {shortCode}
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleCopy(shortCode, "code")}
+                className="mt-3 min-h-[44px] w-full rounded-lg border border-emerald-500/40 bg-emerald-950/50 px-4 py-2 text-xs font-semibold text-emerald-200 hover:bg-emerald-900/50"
+              >
+                {copiedTarget === "code" ? "Code copied!" : "Copy 6-character code"}
+              </button>
+            </div>
+          ) : null}
+
+          {inviteUrl ? (
+            <div className="rounded-xl border border-slate-800 bg-slate-950 p-3.5">
+              <div className="text-center text-[11px] font-medium uppercase tracking-wider text-slate-400">
+                Scan QR or Share Private Link
+              </div>
+              {qrDataUrl ? (
+                <div className="mt-3 flex justify-center">
+                  <img
+                    src={qrDataUrl}
+                    alt="QR code to join DekhoRasta trip"
+                    width={200}
+                    height={200}
+                    className="rounded-lg bg-white p-1"
+                  />
+                </div>
+              ) : null}
+              <p className="mt-3 truncate rounded bg-slate-900 px-2.5 py-2 font-mono text-[11px] text-slate-300">
+                {inviteUrl}
+              </p>
+              <button
+                type="button"
+                onClick={() => void handleCopy(inviteUrl, "link")}
+                className="mt-2.5 min-h-[48px] w-full rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-500"
+              >
+                {copiedTarget === "link" ? "Invite link copied!" : "Copy invite link"}
+              </button>
+            </div>
+          ) : (
+            <div className="rounded-xl border border-amber-500/30 bg-amber-950/30 p-3 text-xs text-amber-200">
+              Your private invite link is stored only on this device for privacy. Share the
+              6-character code above, or create a fresh trip if the link was cleared.
+            </div>
+          )}
+
+          <p className="text-[11px] text-slate-400">
+            Invite tokens stay in the URL fragment (<code className="text-slate-300">#t=</code>)
+            and are never stored in browser history or server logs.
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}

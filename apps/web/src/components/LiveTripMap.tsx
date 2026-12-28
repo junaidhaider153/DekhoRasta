@@ -27,12 +27,19 @@ const DEFAULT_CENTER: [number, number] = [74.27, 31.49];
 const DEFAULT_ZOOM = 11;
 const GLIDE_DURATION_MS = 2800;
 
+export interface MapDestination {
+  label: string;
+  lat: number;
+  lng: number;
+}
+
 export interface LiveTripMapProps {
   participants: ParticipantDto[];
   nowMs: number;
   serverOffsetMs: number;
   styleUrl: string;
   referenceParticipantId?: string | null;
+  destination?: MapDestination | null;
 }
 
 interface MarkerAnimState {
@@ -139,10 +146,12 @@ export function LiveTripMap({
   serverOffsetMs,
   styleUrl,
   referenceParticipantId,
+  destination,
 }: LiveTripMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
   const markersRef = useRef<Map<string, MarkerAnimState>>(new Map());
+  const destMarkerRef = useRef<Marker | null>(null);
   const rafIdRef = useRef<number | null>(null);
   const hasAutoFittedRef = useRef(false);
   const [mapUnavailableReason, setMapUnavailableReason] = useState<string | null>(null);
@@ -235,12 +244,67 @@ export function LiveTripMap({
         state.marker.remove();
       }
       markers.clear();
+      if (destMarkerRef.current) {
+        destMarkerRef.current.remove();
+        destMarkerRef.current = null;
+      }
       if (mapRef.current) {
         mapRef.current.remove();
         mapRef.current = null;
       }
     };
   }, [styleUrl, stopAnimationLoop]);
+
+  // Imperatively sync destination marker if present.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || mapUnavailableReason) return;
+
+    if (!destination) {
+      if (destMarkerRef.current) {
+        destMarkerRef.current.remove();
+        destMarkerRef.current = null;
+      }
+      return;
+    }
+
+    if (destMarkerRef.current) {
+      destMarkerRef.current.remove();
+      destMarkerRef.current = null;
+    }
+
+    const wrap = document.createElement("div");
+    wrap.style.display = "flex";
+    wrap.style.flexDirection = "column";
+    wrap.style.alignItems = "center";
+    wrap.style.pointerEvents = "none";
+
+    const pin = document.createElement("div");
+    pin.style.width = "18px";
+    pin.style.height = "18px";
+    pin.style.borderRadius = "9999px";
+    pin.style.backgroundColor = "#f59e0b";
+    pin.style.border = "2.5px solid #ffffff";
+    pin.style.boxShadow = "0 2px 6px rgba(0, 0, 0, 0.45)";
+
+    const label = document.createElement("div");
+    label.style.marginTop = "2px";
+    label.style.padding = "2px 6px";
+    label.style.borderRadius = "6px";
+    label.style.backgroundColor = "rgba(120, 53, 15, 0.92)";
+    label.style.color = "#fef3c7";
+    label.style.fontSize = "11px";
+    label.style.fontWeight = "600";
+    label.style.whiteSpace = "nowrap";
+    label.textContent = `Dest: ${destination.label}`;
+
+    wrap.appendChild(pin);
+    wrap.appendChild(label);
+
+    destMarkerRef.current = new Marker({ element: wrap, anchor: "center" })
+      .setLngLat([destination.lng, destination.lat])
+      .addTo(map);
+  }, [destination, mapUnavailableReason]);
 
   // Imperatively sync markers, glide animations, heading arrows, and dual-age badges.
   useEffect(() => {
@@ -339,7 +403,11 @@ export function LiveTripMap({
       ensureAnimationLoop();
     }
 
-    // Auto-center once on the first active fix.
+    if (destination) {
+      locationsForFit.push({ lat: destination.lat, lng: destination.lng });
+    }
+
+    // Auto-center once on the first active fix or destination.
     if (!hasAutoFittedRef.current && locationsForFit.length > 0) {
       hasAutoFittedRef.current = true;
       if (locationsForFit.length === 1) {
@@ -355,14 +423,18 @@ export function LiveTripMap({
         map.fitBounds(bounds, { padding: 64, maxZoom: 15, duration: 500 });
       }
     }
-  }, [participants, nowMs, serverOffsetMs, mapUnavailableReason, ensureAnimationLoop]);
+  }, [participants, nowMs, serverOffsetMs, mapUnavailableReason, ensureAnimationLoop, destination]);
 
   const handleRecenter = useCallback(() => {
     const map = mapRef.current;
     if (!map) return;
-    const pts = participants
+    const pts: LatLngPoint[] = participants
       .map((p) => p.location)
-      .filter((loc): loc is NonNullable<ParticipantDto["location"]> => loc !== null);
+      .filter((loc): loc is NonNullable<ParticipantDto["location"]> => loc !== null)
+      .map((loc) => ({ lat: loc.lat, lng: loc.lng }));
+    if (destination) {
+      pts.push({ lat: destination.lat, lng: destination.lng });
+    }
     if (pts.length === 0) return;
     if (pts.length === 1) {
       const only = pts[0];
@@ -376,7 +448,7 @@ export function LiveTripMap({
       bounds.extend([pt.lng, pt.lat]);
     }
     map.fitBounds(bounds, { padding: 64, maxZoom: 15, duration: 400 });
-  }, [participants]);
+  }, [participants, destination]);
 
   const referenceLocation = useMemo(() => {
     if (referenceParticipantId) {
