@@ -1,8 +1,8 @@
-# AGENTS.md — RastaLive Engineering Constitution
+# AGENTS.md — DekhoRasta (formerly RastaLive) Engineering Constitution
 
 Always-on rules for every AI coding agent (Google Antigravity, Claude Code, Cursor, Codex) and human contributor. Intentionally has NO YAML frontmatter so Antigravity loads it globally; keep under 24 KB. Phase prompts live in `.agents/skills/<name>/SKILL.md` (invoke `/bootstrap`, `/phase-0-geosync-poc`, `/phase-1-web-mvp`, ...).
 
-**RastaLive** = ephemeral, map-native multi-user live convoy, co-pilot guiding (`GUIDE_ME`), and trip-safety (`SAFE_TRIP`) coordination platform. One temporary trip room per journey; zero permanent GPS history; zero 24/7 surveillance.
+**DekhoRasta** *(internal workspace packages remain `@rastalive/*` per ADR-027; all user-facing UI, metadata, and copy MUST use `DekhoRasta`)* = ephemeral, map-native multi-user live convoy, co-pilot guiding (`GUIDE_ME`), and trip-safety (`SAFE_TRIP`) coordination platform. One temporary trip room per journey; zero permanent GPS history; zero 24/7 surveillance.
 
 ## 0. Read Order & Conflict Precedence
 

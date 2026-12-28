@@ -1,8 +1,10 @@
-# RastaLive — Ephemeral Multi-User Live Convoy, Co-Pilot Guiding & Trip-Safety Platform
+# DekhoRasta — Ephemeral Multi-User Live Convoy, Co-Pilot Guiding & Trip-Safety Platform
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 ![Node.js](https://img.shields.io/badge/node-24.11%2B%20LTS-brightgreen)
 ![TypeScript](https://img.shields.io/badge/TypeScript-strict-blue)
+
+> **Formerly `RastaLive` (ADR-027).** All user-facing UI and branding use **DekhoRasta**; internal workspace scopes (`@rastalive/api`, `@rastalive/web`, `@rastalive/contracts`) remain unchanged for build and deploy stability.
 
 > **One temporary trip room for every journey that matters.** Friends, family convoys, and travelers share a single live map via QR code or invite link—seeing live vehicle positions, pairwise gaps, 1-tap Road Flares, and temporary "Turn Here" Guide-Me pins—with zero 24/7 surveillance and automatic expiry on arrival.
 
