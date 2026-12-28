@@ -54,5 +54,33 @@ export function createTripRoomRouter(deps: TripRoomRouterDeps): Router {
     res.status(200).json(ended);
   });
 
+  router.delete(
+    "/trips/:id/participants/:pid",
+    requireParticipantSession,
+    async (req, res) => {
+      const session = getParticipantSession(res);
+      const rawPid = req.params["pid"];
+      const targetParticipantId = typeof rawPid === "string" ? rawPid : "";
+      const result = await service.removeOrLeaveParticipant({
+        roomId: session.roomId,
+        actorParticipantId: session.participantId,
+        actorRole: session.role,
+        targetParticipantId,
+      });
+      res.status(200).json(result);
+    }
+  );
+
+  router.post("/trips/:id/invitations", requireParticipantSession, async (req, res) => {
+    const session = getParticipantSession(res);
+    const invite = await service.createOrRotateInvite({
+      roomId: session.roomId,
+      actorParticipantId: session.participantId,
+      actorRole: session.role,
+      rawBody: req.body,
+    });
+    res.status(201).json(invite);
+  });
+
   return router;
 }

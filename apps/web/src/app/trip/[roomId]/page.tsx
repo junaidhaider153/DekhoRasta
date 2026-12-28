@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import type { Socket } from "socket.io-client";
 import {
   ClientToServerEvents,
@@ -37,10 +37,12 @@ import {
 } from "@/lib/flareHelpers";
 import {
   ApiClientError,
+  createOrRotateInvite,
   endTrip,
   getTripState,
   mapErrorToUiState,
   mapTerminalReasonToUiState,
+  removeOrLeaveParticipant,
   type TerminalReason,
   type UiErrorState,
 } from "@/lib/apiClient";
@@ -57,6 +59,7 @@ import {
   normalizeShortCodeInput,
   readCreatorInviteCache,
   readRoomSession,
+  updateCreatorInviteSession,
   updateRoomSessionSequence,
   type RoomSessionRecord,
 } from "@/lib/sessionStorage";
@@ -79,6 +82,7 @@ const INITIAL_GEO_STATUS: GeoTrackerStatus = {
 
 export default function TripRoomPage() {
   const params = useParams<{ roomId: string }>();
+  const router = useRouter();
   const roomId = typeof params.roomId === "string" ? params.roomId : "";
 
   const [session, setSession] = useState<RoomSessionRecord | null>(null);
@@ -86,9 +90,14 @@ export default function TripRoomPage() {
   const [creatorInviteUrl, setCreatorInviteUrl] = useState<string | null>(null);
   const [creatorShortCode, setCreatorShortCode] = useState<string | null>(null);
   const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [rotatingInvite, setRotatingInvite] = useState(false);
+  const [rotateInviteError, setRotateInviteError] = useState<string | null>(null);
   const [endModalOpen, setEndModalOpen] = useState(false);
   const [endingTrip, setEndingTrip] = useState(false);
   const [endTripError, setEndTripError] = useState<string | null>(null);
+  const [leavingTrip, setLeavingTrip] = useState(false);
+  const [removingPid, setRemovingPid] = useState<string | null>(null);
+  const [infoNotice, setInfoNotice] = useState<string | null>(null);
 
   const [snapshot, setSnapshot] = useState<TripSnapshot | null>(null);
   const [participantsById, setParticipantsById] = useState<Record<string, ParticipantDto>>({});
@@ -537,6 +546,137 @@ export default function TripRoomPage() {
     [session, handleTerminalExit]
   );
 
+  const handleLeaveTrip = useCallback(async () => {
+    if (!session || session.role === "CREATOR" || leavingTrip) return;
+    const confirmed = window.confirm(
+      "Leave this trip? Your live location will be erased immediately and you will need a new invite to rejoin."
+    );
+    if (!confirmed) return;
+
+    setLeavingTrip(true);
+    setTransientError(null);
+    try {
+      await removeOrLeaveParticipant(session.roomId, session.participantId, session.sessionToken);
+      trackerRef.current?.stop({ emitStop: false });
+      trackerRef.current = null;
+      if (socketRef.current) {
+        socketRef.current.removeAllListeners();
+        socketRef.current.disconnect();
+        socketRef.current = null;
+      }
+      setActiveSocket(null);
+      cleanupRoomClientState(session.roomId);
+      router.push("/");
+    } catch (err) {
+      if (err instanceof ApiClientError) {
+        const ui = mapErrorToUiState(err.code);
+        if (ui.clearSession) {
+          handleTerminalExit(err.code);
+          return;
+        }
+        setTransientError(`${ui.title}: ${ui.description}`);
+      } else {
+        setTransientError("Could not leave trip right now. Check your connection and retry.");
+      }
+    } finally {
+      setLeavingTrip(false);
+    }
+  }, [session, leavingTrip, router, handleTerminalExit]);
+
+  const handleRemoveParticipant = useCallback(
+    async (target: ParticipantDto) => {
+      if (!session || session.role !== "CREATOR" || removingPid) return;
+      const confirmed = window.confirm(
+        `Remove ${target.displayName} from this trip? Their live location will be erased and the room's invite link and join code will rotate automatically so they cannot rejoin with the old invite.`
+      );
+      if (!confirmed) return;
+
+      setRemovingPid(target.id);
+      setTransientError(null);
+      try {
+        const res = await removeOrLeaveParticipant(
+          session.roomId,
+          target.id,
+          session.sessionToken
+        );
+        setParticipantsById((prev) => {
+          const next = { ...prev };
+          delete next[target.id];
+          return next;
+        });
+        if (res.rotatedInvite) {
+          const nextShortCode = res.rotatedInvite.shortCode ?? null;
+          updateCreatorInviteSession(session.roomId, {
+            inviteUrl: res.rotatedInvite.inviteUrl,
+            shortCode: nextShortCode,
+          });
+          setCreatorInviteUrl(res.rotatedInvite.inviteUrl);
+          setCreatorShortCode(nextShortCode);
+          setSnapshot((prev) => (prev ? { ...prev, shortCode: nextShortCode } : prev));
+          setInfoNotice(
+            nextShortCode
+              ? `${target.displayName} removed. Invite link rotated and new join code is ${nextShortCode}.`
+              : `${target.displayName} removed and invite link rotated.`
+          );
+        } else {
+          setInfoNotice(`${target.displayName} removed from this trip.`);
+        }
+      } catch (err) {
+        if (err instanceof ApiClientError) {
+          const ui = mapErrorToUiState(err.code);
+          if (ui.clearSession) {
+            handleTerminalExit(err.code);
+            return;
+          }
+          setTransientError(`${ui.title}: ${ui.description}`);
+        } else {
+          setTransientError(`Could not remove ${target.displayName}. Please retry.`);
+        }
+      } finally {
+        setRemovingPid(null);
+      }
+    },
+    [session, removingPid, handleTerminalExit]
+  );
+
+  const handleRotateInvite = useCallback(async () => {
+    if (!session || session.role !== "CREATOR" || rotatingInvite) return;
+    setRotatingInvite(true);
+    setRotateInviteError(null);
+    try {
+      const res = await createOrRotateInvite(session.roomId, session.sessionToken, {
+        purpose: "GENERAL_JOIN",
+        rotate: true,
+      });
+      const nextShortCode = res.shortCode ?? null;
+      updateCreatorInviteSession(session.roomId, {
+        inviteUrl: res.inviteUrl,
+        shortCode: nextShortCode,
+      });
+      setCreatorInviteUrl(res.inviteUrl);
+      setCreatorShortCode(nextShortCode);
+      setSnapshot((prev) => (prev ? { ...prev, shortCode: nextShortCode } : prev));
+      setInfoNotice(
+        nextShortCode
+          ? `Invite rotated. Old links/codes revoked; new join code is ${nextShortCode}.`
+          : "Invite link rotated. Previous general invite links have been revoked."
+      );
+    } catch (err) {
+      if (err instanceof ApiClientError) {
+        const ui = mapErrorToUiState(err.code);
+        if (ui.clearSession) {
+          handleTerminalExit(err.code);
+          return;
+        }
+        setRotateInviteError(ui.description);
+      } else {
+        setRotateInviteError("Could not rotate invite link. Check your connection and retry.");
+      }
+    } finally {
+      setRotatingInvite(false);
+    }
+  }, [session, rotatingInvite, handleTerminalExit]);
+
   const handleStopSharing = useCallback(() => {
     trackerRef.current?.stop();
     if (!session) return;
@@ -705,7 +845,7 @@ export default function TripRoomPage() {
   const canShare = canRoleShareLocation(session.role);
   const canSendFlare = canRoleSendFlare(session.role);
   const isSharingActive = geoStatus.state === "STARTING" || geoStatus.state === "SHARING";
-  const effectiveShortCode = snapshot?.shortCode ?? creatorShortCode;
+  const effectiveShortCode = creatorShortCode ?? snapshot?.shortCode ?? null;
   const effectiveExpiresAt = snapshot?.expiresAt ?? session.expiresAt;
 
   return (
@@ -749,7 +889,10 @@ export default function TripRoomPage() {
             <>
               <button
                 type="button"
-                onClick={() => setShareModalOpen(true)}
+                onClick={() => {
+                  setRotateInviteError(null);
+                  setShareModalOpen(true);
+                }}
                 className="min-h-[40px] rounded-lg bg-emerald-600 px-3.5 text-xs font-semibold text-white hover:bg-emerald-500"
               >
                 Share / QR
@@ -765,7 +908,16 @@ export default function TripRoomPage() {
                 End / Kill
               </button>
             </>
-          ) : null}
+          ) : (
+            <button
+              type="button"
+              disabled={leavingTrip}
+              onClick={() => void handleLeaveTrip()}
+              className="min-h-[40px] rounded-lg border border-red-500/60 bg-red-950/70 px-3 text-xs font-semibold text-red-100 hover:bg-red-900 disabled:opacity-50"
+            >
+              {leavingTrip ? "Leaving..." : "Leave Trip"}
+            </button>
+          )}
           <Link
             href="/"
             className="inline-flex min-h-[40px] items-center rounded-lg border border-slate-700 bg-slate-950 px-3 text-xs font-medium text-slate-300 hover:bg-slate-800"
@@ -871,6 +1023,19 @@ export default function TripRoomPage() {
         </div>
       ) : null}
 
+      {infoNotice ? (
+        <div className="flex items-center justify-between gap-2 border-b border-emerald-800/60 bg-emerald-950/70 px-3 py-1.5 text-xs text-emerald-100 sm:px-4">
+          <span>{infoNotice}</span>
+          <button
+            type="button"
+            onClick={() => setInfoNotice(null)}
+            className="shrink-0 rounded border border-emerald-500/40 px-2 py-0.5 text-[11px] font-medium text-emerald-200 hover:bg-emerald-900/60"
+          >
+            Dismiss
+          </button>
+        </div>
+      ) : null}
+
       {transientError ? (
         <div className="border-b border-amber-900/60 bg-amber-950/70 px-3 py-1.5 text-xs text-amber-200 sm:px-4">
           {transientError}
@@ -959,80 +1124,97 @@ export default function TripRoomPage() {
                   : "—";
 
             return (
-              <button
+              <div
                 key={p.id}
-                type="button"
-                onClick={() => setReferenceParticipantId(p.id)}
-                className={`flex min-w-[210px] shrink-0 flex-col gap-1 rounded-xl border px-3 py-2 text-left text-xs transition ${
+                className={`flex min-w-[215px] shrink-0 flex-col gap-1.5 rounded-xl border px-3 py-2 text-left text-xs transition ${
                   isReference
                     ? "border-emerald-500/60 bg-slate-950"
                     : "border-slate-800 bg-slate-950/70 hover:border-slate-700"
                 }`}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="truncate font-semibold text-slate-100">
-                    {p.displayName}
-                    {isSelf ? " (You)" : ""}
-                  </span>
-                  <span className="shrink-0 font-mono text-[11px] text-slate-300">
-                    {directDistanceLabel}
-                  </span>
-                </div>
-
-                <div className="flex items-center gap-1.5 text-[10px] text-slate-400">
-                  <span>{p.role}</span>
-                  <span>·</span>
-                  <span>{p.vehicleType}</span>
-                  {p.vehicleInfo ? (
-                    <>
-                      <span>·</span>
-                      <span className="truncate">{p.vehicleInfo}</span>
-                    </>
-                  ) : null}
-                </div>
-
-                {loc && ages ? (
-                  <div className="flex flex-wrap items-center gap-1 text-[11px]">
-                    <span
-                      className={`rounded px-1.5 py-0.5 font-medium ${
-                        ages.freshness === "LIVE"
-                          ? "bg-emerald-950 text-emerald-300"
-                          : ages.freshness === "WEAK_SIGNAL"
-                            ? "bg-amber-950 text-amber-300"
-                            : "bg-red-950 text-red-300"
-                      }`}
-                    >
-                      {ages.freshness} ({Math.round(ages.connectionAgeSec)}s)
+                <button
+                  type="button"
+                  onClick={() => setReferenceParticipantId(p.id)}
+                  className="flex flex-col gap-1 text-left"
+                >
+                  <div className="flex w-full items-center justify-between gap-2">
+                    <span className="truncate font-semibold text-slate-100">
+                      {p.displayName}
+                      {isSelf ? " (You)" : ""}
                     </span>
+                    <span className="shrink-0 font-mono text-[11px] text-slate-300">
+                      {directDistanceLabel}
+                    </span>
+                  </div>
 
-                    {ages.positionStale ? (
-                      <span className="rounded bg-red-950 px-1.5 py-0.5 font-medium text-red-200">
-                        GPS not updating ({Math.round(ages.positionAgeSec)}s)
-                      </span>
-                    ) : (
-                      <span className="text-slate-400">
-                        Fix {Math.round(ages.positionAgeSec)}s ago
-                      </span>
-                    )}
-
-                    {accTier === "APPROXIMATE" || accTier === "DEGRADED" ? (
-                      <span className="rounded bg-slate-800 px-1.5 py-0.5 text-amber-200">
-                        {accTier.toLowerCase()} (±{Math.round(loc.accuracyM)}m)
-                      </span>
+                  <div className="flex items-center gap-1.5 text-[10px] text-slate-400">
+                    <span>{p.role}</span>
+                    <span>·</span>
+                    <span>{p.vehicleType}</span>
+                    {p.vehicleInfo ? (
+                      <>
+                        <span>·</span>
+                        <span className="truncate">{p.vehicleInfo}</span>
+                      </>
                     ) : null}
                   </div>
-                ) : (
-                  <div className="text-[11px] text-slate-500">
-                    {p.role === "VIEWER"
-                      ? p.isOnline
-                        ? "Watching live"
-                        : "Viewer offline"
-                      : p.isOnline
-                        ? "No GPS fix yet"
-                        : "Offline"}
+
+                  {loc && ages ? (
+                    <div className="flex flex-wrap items-center gap-1 text-[11px]">
+                      <span
+                        className={`rounded px-1.5 py-0.5 font-medium ${
+                          ages.freshness === "LIVE"
+                            ? "bg-emerald-950 text-emerald-300"
+                            : ages.freshness === "WEAK_SIGNAL"
+                              ? "bg-amber-950 text-amber-300"
+                              : "bg-red-950 text-red-300"
+                        }`}
+                      >
+                        {ages.freshness} ({Math.round(ages.connectionAgeSec)}s)
+                      </span>
+
+                      {ages.positionStale ? (
+                        <span className="rounded bg-red-950 px-1.5 py-0.5 font-medium text-red-200">
+                          GPS not updating ({Math.round(ages.positionAgeSec)}s)
+                        </span>
+                      ) : (
+                        <span className="text-slate-400">
+                          Fix {Math.round(ages.positionAgeSec)}s ago
+                        </span>
+                      )}
+
+                      {accTier === "APPROXIMATE" || accTier === "DEGRADED" ? (
+                        <span className="rounded bg-slate-800 px-1.5 py-0.5 text-amber-200">
+                          {accTier.toLowerCase()} (±{Math.round(loc.accuracyM)}m)
+                        </span>
+                      ) : null}
+                    </div>
+                  ) : (
+                    <div className="text-[11px] text-slate-500">
+                      {p.role === "VIEWER"
+                        ? p.isOnline
+                          ? "Watching live"
+                          : "Viewer offline"
+                        : p.isOnline
+                          ? "No GPS fix yet"
+                          : "Offline"}
+                    </div>
+                  )}
+                </button>
+
+                {isCreator && !isSelf ? (
+                  <div className="flex justify-end border-t border-slate-800/80 pt-1.5">
+                    <button
+                      type="button"
+                      disabled={removingPid === p.id}
+                      onClick={() => void handleRemoveParticipant(p)}
+                      className="rounded-md border border-red-500/50 bg-red-950/60 px-2.5 py-1 text-[11px] font-semibold text-red-200 hover:bg-red-900/70 disabled:opacity-50"
+                    >
+                      {removingPid === p.id ? "Removing..." : "Remove"}
+                    </button>
                   </div>
-                )}
-              </button>
+                ) : null}
+              </div>
             );
           })}
         </div>
@@ -1045,6 +1227,9 @@ export default function TripRoomPage() {
         inviteUrl={creatorInviteUrl}
         shortCode={effectiveShortCode}
         expiresAt={effectiveExpiresAt}
+        onRotateInvite={handleRotateInvite}
+        rotating={rotatingInvite}
+        rotateError={rotateInviteError}
       />
 
       <EndTripModal

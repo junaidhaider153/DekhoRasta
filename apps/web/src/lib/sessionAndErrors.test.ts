@@ -14,6 +14,7 @@ import {
   saveCreatorInviteCache,
   savePendingInvite,
   saveRoomSession,
+  updateCreatorInviteSession,
   updateRoomSessionSequence,
   type RoomSessionRecord,
   type StorageLike,
@@ -218,5 +219,43 @@ describe("CLIENT_SPEC.md §7 error-state mapping & terminal socket errors", () =
     expect(() =>
       cleanupRoomClientState(roomId, createThrowingStorage(), createThrowingStorage())
     ).not.toThrow();
+  });
+
+  it("updates both localStorage session and sessionStorage creator cache on rotatedInvite", () => {
+    const local = createMemoryStorage();
+    const session = createMemoryStorage();
+    const roomId = "11111111-1111-4111-8111-111111111111";
+
+    saveRoomSession(
+      {
+        roomId,
+        participantId: "22222222-2222-4222-8222-222222222222",
+        sessionToken: "eyJhbGciOiJIUzI1NiJ9.payload.sig",
+        role: "CREATOR",
+        inviteUrl: "https://dekhorasta.vercel.app/join#t=oldToken01234567890123456789",
+        shortCode: "K7M4P9",
+        lastSequence: 2,
+        expiresAt: "2026-12-29T12:00:00.000Z",
+      },
+      local
+    );
+
+    const newUrl = "https://dekhorasta.vercel.app/join#t=newRotatedToken0123456789012345";
+    updateCreatorInviteSession(roomId, { inviteUrl: newUrl, shortCode: "R8N5Q2" }, local, session);
+
+    expect(readRoomSession(roomId, local)).toMatchObject({
+      inviteUrl: newUrl,
+      shortCode: "R8N5Q2",
+      lastSequence: 2,
+    });
+    expect(readCreatorInviteCache(roomId, session)).toEqual({
+      inviteUrl: newUrl,
+      shortCode: "R8N5Q2",
+    });
+
+    // Participant removed UI state matches exact copy and clears session
+    const removedState = mapErrorToUiState("PARTICIPANT_REMOVED");
+    expect(removedState.title).toBe("You were removed from this trip");
+    expect(removedState.clearSession).toBe(true);
   });
 });

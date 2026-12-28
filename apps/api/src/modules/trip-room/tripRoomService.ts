@@ -1,4 +1,6 @@
 import {
+  CreateInviteBodySchema,
+  CreateInviteResponseSchema,
   CreateTripBodySchema,
   CreateTripResponseSchema,
   EndTripBodySchema,
@@ -6,15 +8,21 @@ import {
   JoinTripResponseSchema,
   PreviewTripBodySchema,
   PreviewTripResponseSchema,
+  RemoveParticipantResponseSchema,
   TripSnapshotSchema,
   type ParticipantRole,
   type TripMode,
   type TripRoomStatus,
   type TripSnapshot,
 } from "@rastalive/contracts";
-import type { z } from "zod";
+import { z } from "zod";
 import type { AppConfig } from "../../config";
-import type { InvitePurpose, Prisma, PrismaClient } from "../../generated/prisma/client";
+import type {
+  InvitePurpose,
+  Prisma,
+  PrismaClient,
+  VehicleType,
+} from "../../generated/prisma/client";
 import { AppError } from "../../middleware/errorHandler";
 import {
   buildInviteUrl,
@@ -731,5 +739,369 @@ export class TripRoomService {
       status: result.status === "KILLED" ? "KILLED" : "COMPLETED",
       endedAt: result.endedAt,
     };
+  }
+
+  /**
+   * Allocates a new 6-char short code on a locked trip_rooms row with collision retry
+   * against uq_active_trip_short_code, guaranteeing a different code from priorShortCode.
+   */
+  private async rotateRoomShortCodeTx(
+    tx: Prisma.TransactionClient,
+    roomId: string,
+    priorShortCode: string | null
+  ): Promise<string> {
+    const { short_code_alphabet: alphabet, short_code_length: length } =
+      this.config.tripPolicy.room;
+
+    for (let attempt = 0; attempt < SHORT_CODE_MAX_RETRIES; attempt += 1) {
+      let candidate = generateShortCode(alphabet, length);
+      if (priorShortCode && candidate === priorShortCode) {
+        candidate = generateShortCode(alphabet, length);
+      }
+
+      // Check collision before updating inside the transaction (so Postgres tx does not abort).
+      const collision = await tx.tripRoom.findFirst({
+        where: {
+          shortCode: candidate,
+          status: { in: [...ACTIVE_ROOM_STATUSES] },
+          id: { not: roomId },
+        },
+        select: { id: true },
+      });
+      if (collision) {
+        continue;
+      }
+
+      await tx.tripRoom.update({
+        where: { id: roomId },
+        data: { shortCode: candidate },
+      });
+      return candidate;
+    }
+
+    throw new AppError(500, "INTERNAL_ERROR", "Unable to rotate unique short code.");
+  }
+
+  public async removeOrLeaveParticipant(params: {
+    roomId: string;
+    actorParticipantId: string;
+    actorRole: ParticipantRole;
+    targetParticipantId: string;
+  }): Promise<z.infer<typeof RemoveParticipantResponseSchema>> {
+    const parsedTarget = z.string().uuid().safeParse(params.targetParticipantId);
+    if (!parsedTarget.success) {
+      throw new AppError(400, "VALIDATION_ERROR", "Invalid participant ID.");
+    }
+    const targetPid = parsedTarget.data;
+
+    const isSelf = params.actorParticipantId === targetPid;
+    if (isSelf && params.actorRole === "CREATOR") {
+      throw new AppError(
+        403,
+        "FORBIDDEN",
+        "Trip creators cannot leave their own room; use Complete Trip or Kill Room instead."
+      );
+    }
+
+    if (!isSelf && params.actorRole !== "CREATOR") {
+      throw new AppError(
+        403,
+        "FORBIDDEN",
+        "Only the trip creator can remove another participant."
+      );
+    }
+
+    const action: "LEFT" | "REMOVED" = isSelf ? "LEFT" : "REMOVED";
+    const prisma = this.getPrisma();
+    const { room: roomPolicy } = this.config.tripPolicy;
+    const now = new Date();
+    const nowIso = now.toISOString();
+
+    const txResult = await prisma.$transaction(
+      async (tx) => {
+        const lockedRooms = await tx.$queryRaw<
+          Array<{
+            id: string;
+            mode: TripMode;
+            status: TripRoomStatus;
+            version: number;
+            expires_at: Date;
+            short_code: string | null;
+          }>
+        >`
+          SELECT id, mode::text AS mode, status::text AS status, version, expires_at, short_code
+          FROM trip_rooms
+          WHERE id = ${params.roomId}::uuid
+          FOR UPDATE
+        `;
+
+        const room = lockedRooms[0];
+        if (!room) {
+          throw new AppError(404, "TRIP_NOT_FOUND", "Trip room not found.");
+        }
+        if (isRoomEnded(room.status, room.expires_at, now)) {
+          throw new AppError(410, "TRIP_ENDED", "This trip room has ended or expired.");
+        }
+
+        const lockedTargets = await tx.$queryRaw<
+          Array<{
+            id: string;
+            display_name: string;
+            role: ParticipantRole;
+            vehicle_type: VehicleType;
+            status: string;
+          }>
+        >`
+          SELECT id, display_name, role::text AS role, vehicle_type::text AS vehicle_type, status::text AS status
+          FROM trip_participants
+          WHERE id = ${targetPid}::uuid
+            AND room_id = ${params.roomId}::uuid
+          FOR UPDATE
+        `;
+
+        const target = lockedTargets[0];
+        if (!target) {
+          throw new AppError(403, "FORBIDDEN", "Participant does not belong to this room.");
+        }
+        if (target.role === "CREATOR") {
+          throw new AppError(
+            403,
+            "FORBIDDEN",
+            "Trip creators cannot be removed; use Complete Trip or Kill Room instead."
+          );
+        }
+        if (target.status !== "JOINED") {
+          throw new AppError(404, "TRIP_NOT_FOUND", "Participant is no longer in this room.");
+        }
+
+        const nextVersion = room.version + 1;
+
+        await tx.tripParticipant.update({
+          where: { id: target.id },
+          data: {
+            status: action,
+            isOnline: false,
+            leftAt: now,
+            lastSeenAt: now,
+          },
+        });
+
+        await tx.$executeRaw`
+          DELETE FROM live_locations
+          WHERE participant_id = ${target.id}::uuid
+            AND room_id = ${params.roomId}::uuid
+        `;
+
+        await tx.tripRoom.update({
+          where: { id: params.roomId },
+          data: { version: nextVersion },
+        });
+
+        let rotatedInvite: z.infer<typeof CreateInviteResponseSchema> | null = null;
+
+        // Anti-stalking invariant (ADR-015): removing a member rotates general invite + short code.
+        if (action === "REMOVED" && room.mode !== "SAFE_TRIP") {
+          await tx.tripInvite.updateMany({
+            where: {
+              roomId: params.roomId,
+              purpose: "GENERAL_JOIN",
+              revokedAt: null,
+            },
+            data: { revokedAt: now },
+          });
+
+          const rawToken = generateInviteToken(roomPolicy.invite_token_bytes);
+          const tokenDigest = computeInviteTokenDigest(
+            rawToken,
+            this.config.env.inviteHmacSecret
+          );
+
+          const newInvite = await tx.tripInvite.create({
+            data: {
+              roomId: params.roomId,
+              purpose: "GENERAL_JOIN",
+              tokenDigest,
+              issuedById: params.actorParticipantId,
+              expiresAt: room.expires_at,
+            },
+          });
+
+          const allowShortCode = roomPolicy.short_code_allowed_modes.includes(room.mode);
+          const nextShortCode = allowShortCode
+            ? await this.rotateRoomShortCodeTx(tx, params.roomId, room.short_code)
+            : null;
+
+          rotatedInvite = CreateInviteResponseSchema.parse({
+            inviteId: newInvite.id,
+            inviteUrl: buildInviteUrl(this.config.env.publicWebUrl, rawToken),
+            shortCode: nextShortCode,
+          });
+        }
+
+        await tx.roomAuditEvent.create({
+          data: {
+            roomId: params.roomId,
+            actorId: params.actorParticipantId,
+            action: action === "REMOVED" ? "PARTICIPANT_REMOVED" : "PARTICIPANT_LEFT",
+            metadataRedacted: { rotated: Boolean(rotatedInvite) },
+          },
+        });
+
+        return {
+          target,
+          nextVersion,
+          rotatedInvite,
+        };
+      },
+      { timeout: 15_000 }
+    );
+
+    const notifier = this.getPurgeNotifier();
+    if (notifier) {
+      await notifier.notifyParticipantRemoved({
+        roomId: params.roomId,
+        participantId: txResult.target.id,
+        displayName: txResult.target.display_name,
+        role: txResult.target.role,
+        vehicleType: txResult.target.vehicle_type,
+        action,
+        roomStateVersion: txResult.nextVersion,
+        serverTimestamp: nowIso,
+      });
+    }
+
+    return RemoveParticipantResponseSchema.parse({
+      removedParticipantId: txResult.target.id,
+      action,
+      rotatedInvite: txResult.rotatedInvite,
+    });
+  }
+
+  public async createOrRotateInvite(params: {
+    roomId: string;
+    actorParticipantId: string;
+    actorRole: ParticipantRole;
+    rawBody: unknown;
+  }): Promise<z.infer<typeof CreateInviteResponseSchema>> {
+    const body = CreateInviteBodySchema.parse(params.rawBody);
+    const prisma = this.getPrisma();
+    const { room: roomPolicy } = this.config.tripPolicy;
+    const now = new Date();
+
+    return prisma.$transaction(
+      async (tx) => {
+        const lockedRooms = await tx.$queryRaw<
+          Array<{
+            id: string;
+            mode: TripMode;
+            status: TripRoomStatus;
+            version: number;
+            expires_at: Date;
+            short_code: string | null;
+          }>
+        >`
+          SELECT id, mode::text AS mode, status::text AS status, version, expires_at, short_code
+          FROM trip_rooms
+          WHERE id = ${params.roomId}::uuid
+          FOR UPDATE
+        `;
+
+        const room = lockedRooms[0];
+        if (!room) {
+          throw new AppError(404, "TRIP_NOT_FOUND", "Trip room not found.");
+        }
+        if (isRoomEnded(room.status, room.expires_at, now)) {
+          throw new AppError(410, "TRIP_ENDED", "This trip room has ended or expired.");
+        }
+
+        const canManageInvites =
+          params.actorRole === "CREATOR" ||
+          (room.mode === "SAFE_TRIP" && params.actorRole === "TRAVELER");
+        if (!canManageInvites) {
+          throw new AppError(
+            403,
+            "FORBIDDEN",
+            "Only the trip creator can create or rotate invitations."
+          );
+        }
+
+        if (body.purpose === "SAFE_TRIP_GUARDIAN" && room.mode !== "SAFE_TRIP") {
+          throw new AppError(
+            400,
+            "VALIDATION_ERROR",
+            "Guardian invites are only supported in SAFE_TRIP rooms."
+          );
+        }
+        if (body.purpose === "GUIDE_JOIN" && room.mode !== "GUIDE_ME") {
+          throw new AppError(
+            400,
+            "VALIDATION_ERROR",
+            "Guide invites are only supported in GUIDE_ME rooms."
+          );
+        }
+
+        if (body.rotate) {
+          await tx.tripInvite.updateMany({
+            where: {
+              roomId: params.roomId,
+              purpose: body.purpose,
+              revokedAt: null,
+            },
+            data: { revokedAt: now },
+          });
+        }
+
+        const rawToken = generateInviteToken(roomPolicy.invite_token_bytes);
+        const tokenDigest = computeInviteTokenDigest(
+          rawToken,
+          this.config.env.inviteHmacSecret
+        );
+
+        const invite = await tx.tripInvite.create({
+          data: {
+            roomId: params.roomId,
+            purpose: body.purpose,
+            label: body.label ?? null,
+            tokenDigest,
+            issuedById: params.actorParticipantId,
+            useLimit: body.useLimit ?? null,
+            expiresAt: room.expires_at,
+          },
+        });
+
+        let shortCode: string | null = room.short_code;
+        if (
+          body.rotate &&
+          body.purpose === "GENERAL_JOIN" &&
+          room.mode !== "SAFE_TRIP" &&
+          roomPolicy.short_code_allowed_modes.includes(room.mode)
+        ) {
+          shortCode = await this.rotateRoomShortCodeTx(tx, params.roomId, room.short_code);
+        } else if (room.mode === "SAFE_TRIP" || body.purpose !== "GENERAL_JOIN") {
+          shortCode = null;
+        }
+
+        await tx.tripRoom.update({
+          where: { id: params.roomId },
+          data: { version: { increment: 1 } },
+        });
+
+        await tx.roomAuditEvent.create({
+          data: {
+            roomId: params.roomId,
+            actorId: params.actorParticipantId,
+            action: body.rotate ? "INVITE_ROTATED" : "INVITE_CREATED",
+            metadataRedacted: { purpose: body.purpose, rotated: body.rotate },
+          },
+        });
+
+        return CreateInviteResponseSchema.parse({
+          inviteId: invite.id,
+          inviteUrl: buildInviteUrl(this.config.env.publicWebUrl, rawToken),
+          shortCode,
+        });
+      },
+      { timeout: 15_000 }
+    );
   }
 }

@@ -1,4 +1,6 @@
 import {
+  CreateInviteBodySchema,
+  CreateInviteResponseSchema,
   CreateTripBodySchema,
   CreateTripResponseSchema,
   EndTripBodySchema,
@@ -8,6 +10,7 @@ import {
   JoinTripResponseSchema,
   PreviewTripBodySchema,
   PreviewTripResponseSchema,
+  RemoveParticipantResponseSchema,
   TripSnapshotSchema,
   type TripSnapshot,
 } from "@rastalive/contracts";
@@ -65,7 +68,7 @@ export function mapErrorToUiState(code: ApiErrorCode | string): UiErrorState {
       };
     case "PARTICIPANT_REMOVED":
       return {
-        title: "Removed from trip",
+        title: "You were removed from this trip",
         description:
           "You are no longer an active member of this trip room. Ask the organiser if you need a new invite.",
         clearSession: true,
@@ -286,5 +289,37 @@ export async function endTrip(
       body: JSON.stringify(body),
     },
     EndTripResponseSchema
+  );
+}
+
+export async function removeOrLeaveParticipant(
+  roomId: string,
+  participantId: string,
+  sessionToken: string
+): Promise<z.infer<typeof RemoveParticipantResponseSchema>> {
+  return requestJson(
+    `/api/v1/trips/${encodeURIComponent(roomId)}/participants/${encodeURIComponent(participantId)}`,
+    {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${sessionToken}` },
+    },
+    RemoveParticipantResponseSchema
+  );
+}
+
+export async function createOrRotateInvite(
+  roomId: string,
+  sessionToken: string,
+  input: z.input<typeof CreateInviteBodySchema>
+): Promise<z.infer<typeof CreateInviteResponseSchema>> {
+  const body = CreateInviteBodySchema.parse(input);
+  return requestJson(
+    `/api/v1/trips/${encodeURIComponent(roomId)}/invitations`,
+    {
+      method: "POST",
+      headers: { Authorization: `Bearer ${sessionToken}` },
+      body: JSON.stringify(body),
+    },
+    CreateInviteResponseSchema
   );
 }

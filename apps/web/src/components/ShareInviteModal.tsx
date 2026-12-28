@@ -10,6 +10,9 @@ export interface ShareInviteModalProps {
   inviteUrl: string | null;
   shortCode: string | null;
   expiresAt: string;
+  onRotateInvite?: () => Promise<void>;
+  rotating?: boolean;
+  rotateError?: string | null;
 }
 
 export function ShareInviteModal({
@@ -19,6 +22,9 @@ export function ShareInviteModal({
   inviteUrl,
   shortCode,
   expiresAt,
+  onRotateInvite,
+  rotating = false,
+  rotateError = null,
 }: ShareInviteModalProps) {
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [copiedTarget, setCopiedTarget] = useState<"link" | "code" | null>(null);
@@ -139,6 +145,32 @@ export function ShareInviteModal({
               6-character code above, or create a fresh trip if the link was cleared.
             </div>
           )}
+
+          {onRotateInvite ? (
+            <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs text-slate-300">
+                  <div className="font-semibold text-slate-100">Rotate Link &amp; Code</div>
+                  <p className="text-[11px] text-slate-400">
+                    Immediately revokes the previous invite link and 6-character code.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={rotating}
+                  onClick={() => void onRotateInvite()}
+                  className="min-h-[40px] shrink-0 rounded-lg border border-amber-500/50 bg-amber-950/60 px-3 text-xs font-semibold text-amber-200 hover:bg-amber-900/60 disabled:opacity-50"
+                >
+                  {rotating ? "Rotating..." : "Rotate"}
+                </button>
+              </div>
+              {rotateError ? (
+                <p role="alert" className="mt-2 text-xs text-red-300">
+                  {rotateError}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
 
           <p className="text-[11px] text-slate-400">
             Invite tokens stay in the URL fragment (<code className="text-slate-300">#t=</code>)

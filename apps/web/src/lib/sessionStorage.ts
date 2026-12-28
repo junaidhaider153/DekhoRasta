@@ -238,6 +238,31 @@ export function clearCreatorInviteCache(
 }
 
 /**
+ * Updates both the persisted room session and sessionStorage creator cache immediately
+ * when an invite is rotated (manually or upon removing a participant — CLIENT_SPEC.md §2).
+ */
+export function updateCreatorInviteSession(
+  roomId: string,
+  rotated: { inviteUrl: string; shortCode: string | null },
+  localStore: StorageLike | null = getDefaultLocalStorage(),
+  sessionStore: StorageLike | null = getDefaultSessionStorage()
+): void {
+  if (!roomId) return;
+  saveCreatorInviteCache(roomId, rotated, sessionStore);
+  const existing = readRoomSession(roomId, localStore);
+  if (existing) {
+    saveRoomSession(
+      {
+        ...existing,
+        inviteUrl: rotated.inviteUrl,
+        shortCode: rotated.shortCode,
+      },
+      localStore
+    );
+  }
+}
+
+/**
  * Atomically clears all localStorage & sessionStorage records for an ended/killed room.
  */
 export function cleanupRoomClientState(

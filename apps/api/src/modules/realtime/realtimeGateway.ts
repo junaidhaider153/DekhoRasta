@@ -24,7 +24,11 @@ import type { PrismaClient, VehicleType } from "../../generated/prisma/client";
 import { FlareService } from "../flare/flareService";
 import { LocationService } from "../location/locationService";
 import { verifyParticipantJwt } from "../participant/sessionJwt";
-import type { PurgeNotificationPayload, PurgeRoomNotifier } from "../trip-room/purgeRoom";
+import type {
+  ParticipantRemovedNotificationPayload,
+  PurgeNotificationPayload,
+  PurgeRoomNotifier,
+} from "../trip-room/purgeRoom";
 import { TripRoomService } from "../trip-room/tripRoomService";
 
 const MAX_HTTP_BUFFER_SIZE_BYTES = 10_000;
@@ -554,11 +558,59 @@ export function attachRealtimeGateway(
     io.in(ch).disconnectSockets(true);
   };
 
+  const notifyParticipantRemoved = async (
+    payload: ParticipantRemovedNotificationPayload
+  ): Promise<void> => {
+    const roomCh = roomChannel(payload.roomId);
+    const targetCh = participantChannel(payload.participantId);
+
+    locationService.clearParticipantMemory(payload.participantId);
+    flareService.clearParticipantMemory(payload.participantId);
+    socketsByParticipant.delete(payload.participantId);
+
+    const viewerCount = await countOnlineViewers(payload.roomId);
+
+    io.to(roomCh).emit(ServerToClientEvents.LOCATION_CLEARED, {
+      eventId: crypto.randomUUID(),
+      roomId: payload.roomId,
+      roomStateVersion: payload.roomStateVersion,
+      serverTimestamp: payload.serverTimestamp,
+      participantId: payload.participantId,
+    });
+
+    io.to(roomCh).emit(ServerToClientEvents.PARTICIPANT_STATUS, {
+      eventId: crypto.randomUUID(),
+      roomId: payload.roomId,
+      roomStateVersion: payload.roomStateVersion,
+      serverTimestamp: payload.serverTimestamp,
+      participantId: payload.participantId,
+      displayName: payload.displayName,
+      role: payload.role,
+      vehicleType: payload.vehicleType,
+      membership: payload.action,
+      isOnline: false,
+      viewerCount,
+      lastSeenAt: payload.serverTimestamp,
+    });
+
+    if (payload.action === "REMOVED") {
+      io.to(targetCh).emit(ServerToClientEvents.ERROR, {
+        code: "PARTICIPANT_REMOVED",
+        message: "You were removed from this trip.",
+      });
+    }
+
+    // Brief flush window so participant receives removal event before forced socket disconnect.
+    await new Promise<void>((resolve) => setTimeout(resolve, 25));
+    io.in(targetCh).disconnectSockets(true);
+  };
+
   return {
     io,
     locationService,
     flareService,
     notifyRoomPurged,
+    notifyParticipantRemoved,
     close: () =>
       new Promise<void>((resolve, reject) => {
         socketsByParticipant.clear();
