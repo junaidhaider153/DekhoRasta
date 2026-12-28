@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: rastalive-api
+    runtime: node
+    plan: free
+    region: singapore
+    # rootDir intentionally omitted (repository root) so pnpm-lock.yaml and packages/contracts remain accessible.
+    buildCommand: pnpm install --frozen-lockfile
+    startCommand: pnpm --filter @rastalive/api start
+    healthCheckPath: /health/live
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "24"
+      - key: CORS_ORIGIN
+        sync: false
+      - key: POC_KEY
+        sync: false
