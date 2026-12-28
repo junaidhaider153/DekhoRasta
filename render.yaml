@@ -15,7 +15,11 @@ services:
         value: "24"
       - key: DATABASE_URL
         sync: false
+      - key: SESSION_JWT_SECRET
+        sync: false
+      - key: INVITE_HMAC_SECRET
+        sync: false
       - key: CORS_ORIGIN
         sync: false
-      - key: POC_KEY
+      - key: PUBLIC_WEB_URL
         sync: false

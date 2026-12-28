@@ -19,23 +19,6 @@ export interface DualAgeStatus {
 }
 
 /**
- * Extracts `#k=<POC_KEY>` strictly from a URL hash fragment.
- * Never reads query parameters.
- */
-export function parsePocKeyFromHash(hash: string): string | null {
-  if (!hash || !hash.startsWith("#")) {
-    return null;
-  }
-  const params = new URLSearchParams(hash.slice(1));
-  const raw = params.get("k");
-  if (!raw) {
-    return null;
-  }
-  const trimmed = raw.trim();
-  return trimmed.length > 0 ? trimmed : null;
-}
-
-/**
  * Suppresses noisy GPS heading arrows below 1.5 m/s (configs/geospatial.yaml).
  */
 export function shouldShowHeading(

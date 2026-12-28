@@ -18,7 +18,7 @@ export const MICRO_JITTER_DISPLACEMENT_M = 3;
 export const FIRST_FIX_MAX_ACCURACY_M = 500;
 export const PRECISE_LOCATION_COARSE_THRESHOLD = 2;
 
-const SEQUENCE_STORAGE_KEY = "rl:poc:last-sequence";
+const SEQUENCE_STORAGE_KEY = "rl:last-sequence";
 
 export type LocationUpdatePayload = Parameters<
   ClientToServerEventMap[typeof ClientToServerEvents.LOCATION_UPDATE]

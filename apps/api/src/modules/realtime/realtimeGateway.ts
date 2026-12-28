@@ -1,0 +1,461 @@
+/**
+ * Authenticated Socket.IO Realtime Gateway (T1.3).
+ *
+ * Security & Delivery Invariants:
+ * - Handshake verifies HS256 participant JWT (`aud: "rastalive:participant"`) and active DB
+ *   membership (`JOINED`) + unexpired active room BEFORE joining `room:<id>` and `participant:<id>`.
+ * - maxHttpBufferSize = 10 KB; connectionStateRecovery disabled (ADR-022); CORS locked to CORS_ORIGIN.
+ * - GPS updates use latest-value guarded PostGIS UPSERT (`FOR SHARE OF r, p`), never replayed on reconnect.
+ * - Zero logging of lat, lng, JWTs, or invite tokens.
+ */
+import crypto from "node:crypto";
+import type http from "node:http";
+import { Server, type Socket } from "socket.io";
+import {
+  ClientToServerEvents,
+  ServerToClientEvents,
+  TripResyncPayloadSchema,
+  type ClientToServerEventMap,
+  type ParticipantRole,
+  type ServerToClientEventMap,
+} from "@rastalive/contracts";
+import type { AppConfig } from "../../config";
+import type { PrismaClient, VehicleType } from "../../generated/prisma/client";
+import { LocationService } from "../location/locationService";
+import { verifyParticipantJwt } from "../participant/sessionJwt";
+import { TripRoomService } from "../trip-room/tripRoomService";
+
+const MAX_HTTP_BUFFER_SIZE_BYTES = 10_000;
+const ACTIVE_ROOM_STATUSES = new Set<string>(["CREATED", "ACTIVE", "ALERTED"]);
+
+export interface RealtimeSocketData {
+  participantId: string;
+  roomId: string;
+  role: ParticipantRole;
+  displayName: string;
+  vehicleType: VehicleType;
+}
+
+export interface AttachRealtimeGatewayOptions {
+  config: AppConfig;
+  getPrisma: () => PrismaClient;
+}
+
+export interface RealtimeGatewayHandle {
+  io: Server<
+    ClientToServerEventMap,
+    ServerToClientEventMap,
+    Record<string, never>,
+    RealtimeSocketData
+  >;
+  locationService: LocationService;
+  close(): Promise<void>;
+}
+
+export function roomChannel(roomId: string): string {
+  return `room:${roomId}`;
+}
+
+export function participantChannel(participantId: string): string {
+  return `participant:${participantId}`;
+}
+
+export function attachRealtimeGateway(
+  httpServer: http.Server,
+  options: AttachRealtimeGatewayOptions
+): RealtimeGatewayHandle {
+  const { config, getPrisma } = options;
+  const tripRoomService = new TripRoomService({ config, getPrisma });
+  const locationService = new LocationService({ config, getPrisma });
+
+  const io = new Server<
+    ClientToServerEventMap,
+    ServerToClientEventMap,
+    Record<string, never>,
+    RealtimeSocketData
+  >(httpServer, {
+    cors: {
+      origin: [config.env.corsOrigin],
+      credentials: false,
+    },
+    maxHttpBufferSize: MAX_HTTP_BUFFER_SIZE_BYTES,
+    // connectionStateRecovery intentionally omitted/disabled (ADR-022: never replay stale GPS).
+  });
+
+  // Track active socket IDs per participant so multi-tab presence stays accurate.
+  const socketsByParticipant = new Map<string, Set<string>>();
+
+  const emitTripState = async (
+    socket: Socket<
+      ClientToServerEventMap,
+      ServerToClientEventMap,
+      Record<string, never>,
+      RealtimeSocketData
+    >
+  ): Promise<void> => {
+    const { roomId, participantId, role } = socket.data;
+    const prisma = getPrisma();
+
+    // Re-check active membership and unexpired room before sending authoritative state.
+    const member = await prisma.tripParticipant.findFirst({
+      where: { id: participantId, roomId },
+      select: {
+        status: true,
+        role: true,
+        room: { select: { status: true, expiresAt: true } },
+      },
+    });
+
+    if (!member) {
+      socket.emit(ServerToClientEvents.ERROR, {
+        code: "UNAUTHORIZED",
+        message: "Session participant not found.",
+      });
+      socket.disconnect(true);
+      return;
+    }
+
+    if (member.status !== "JOINED") {
+      socket.emit(ServerToClientEvents.ERROR, {
+        code: "PARTICIPANT_REMOVED",
+        message: "Participant is no longer active in this room.",
+      });
+      socket.disconnect(true);
+      return;
+    }
+
+    if (
+      !ACTIVE_ROOM_STATUSES.has(member.room.status) ||
+      member.room.expiresAt.getTime() <= Date.now()
+    ) {
+      socket.emit(ServerToClientEvents.ERROR, {
+        code: "TRIP_ENDED",
+        message: "This trip room has ended or expired.",
+      });
+      socket.disconnect(true);
+      return;
+    }
+
+    const snapshot = await tripRoomService.buildTripSnapshot(prisma, roomId, role);
+    socket.emit(ServerToClientEvents.TRIP_STATE, {
+      eventId: crypto.randomUUID(),
+      roomId,
+      roomStateVersion: snapshot.version,
+      serverTimestamp: snapshot.serverTime,
+      snapshot,
+    });
+  };
+
+  const countOnlineViewers = async (roomId: string): Promise<number> => {
+    const prisma = getPrisma();
+    return prisma.tripParticipant.count({
+      where: {
+        roomId,
+        status: "JOINED",
+        isOnline: true,
+        role: { in: ["VIEWER", "GUARDIAN"] },
+      },
+    });
+  };
+
+  // Authenticated Socket.IO handshake middleware.
+  io.use(async (socket, next) => {
+    try {
+      const auth = socket.handshake.auth as Record<string, unknown> | undefined;
+      const rawToken = typeof auth?.["token"] === "string" ? auth["token"].trim() : "";
+      if (!rawToken) {
+        next(new Error("UNAUTHORIZED"));
+        return;
+      }
+
+      let claims;
+      try {
+        claims = await verifyParticipantJwt(rawToken, config.env.sessionJwtSecret);
+      } catch {
+        next(new Error("UNAUTHORIZED"));
+        return;
+      }
+
+      // If client supplied auth.roomId, enforce strict cross-room check BEFORE DB lookup.
+      if (auth?.["roomId"] !== undefined) {
+        if (typeof auth["roomId"] !== "string" || auth["roomId"] !== claims.roomId) {
+          next(new Error("FORBIDDEN"));
+          return;
+        }
+      }
+
+      const prisma = getPrisma();
+      const participant = await prisma.tripParticipant.findFirst({
+        where: {
+          id: claims.participantId,
+          roomId: claims.roomId,
+        },
+        select: {
+          id: true,
+          roomId: true,
+          role: true,
+          displayName: true,
+          vehicleType: true,
+          status: true,
+          room: {
+            select: {
+              status: true,
+              expiresAt: true,
+            },
+          },
+        },
+      });
+
+      if (!participant) {
+        next(new Error("UNAUTHORIZED"));
+        return;
+      }
+
+      if (participant.status !== "JOINED") {
+        next(new Error("PARTICIPANT_REMOVED"));
+        return;
+      }
+
+      if (
+        !ACTIVE_ROOM_STATUSES.has(participant.room.status) ||
+        participant.room.expiresAt.getTime() <= Date.now()
+      ) {
+        next(new Error("TRIP_ENDED"));
+        return;
+      }
+
+      socket.data = {
+        participantId: participant.id,
+        roomId: participant.roomId,
+        role: participant.role,
+        displayName: participant.displayName,
+        vehicleType: participant.vehicleType,
+      };
+      next();
+    } catch {
+      next(new Error("INTERNAL_ERROR"));
+    }
+  });
+
+  io.on("connection", (socket) => {
+    const { participantId, roomId, role, displayName, vehicleType } = socket.data;
+    const roomCh = roomChannel(roomId);
+    const participantCh = participantChannel(participantId);
+
+    void socket.join(roomCh);
+    void socket.join(participantCh);
+
+    let activeSet = socketsByParticipant.get(participantId);
+    const wasOffline = !activeSet || activeSet.size === 0;
+    if (!activeSet) {
+      activeSet = new Set<string>();
+      socketsByParticipant.set(participantId, activeSet);
+    }
+    activeSet.add(socket.id);
+
+    // Update DB presence, emit authoritative trip:state to caller, and notify peers.
+    void (async () => {
+      try {
+        const prisma = getPrisma();
+        const now = new Date();
+        const nowIso = now.toISOString();
+
+        if (wasOffline) {
+          await prisma.tripParticipant.updateMany({
+            where: { id: participantId, roomId, status: "JOINED" },
+            data: { isOnline: true, lastSeenAt: now },
+          });
+        }
+
+        await emitTripState(socket);
+
+        if (wasOffline) {
+          const [roomRow, viewerCount] = await Promise.all([
+            prisma.tripRoom.findUnique({ where: { id: roomId }, select: { version: true } }),
+            countOnlineViewers(roomId),
+          ]);
+          if (roomRow) {
+            socket.to(roomCh).emit(ServerToClientEvents.PARTICIPANT_STATUS, {
+              eventId: crypto.randomUUID(),
+              roomId,
+              roomStateVersion: roomRow.version,
+              serverTimestamp: nowIso,
+              participantId,
+              displayName,
+              role,
+              vehicleType,
+              membership: "JOINED",
+              isOnline: true,
+              viewerCount,
+              lastSeenAt: nowIso,
+            });
+          }
+        }
+      } catch {
+        socket.emit(ServerToClientEvents.ERROR, {
+          code: "INTERNAL_ERROR",
+          message: "Failed to load trip state.",
+        });
+      }
+    })();
+
+    socket.on(ClientToServerEvents.TRIP_JOIN, () => {
+      void emitTripState(socket).catch(() => {
+        socket.emit(ServerToClientEvents.ERROR, {
+          code: "INTERNAL_ERROR",
+          message: "Failed to load trip state.",
+        });
+      });
+    });
+
+    socket.on(ClientToServerEvents.TRIP_RESYNC, (rawPayload?: unknown) => {
+      const parsed = TripResyncPayloadSchema.safeParse(rawPayload ?? {});
+      if (!parsed.success) {
+        socket.emit(ServerToClientEvents.ERROR, {
+          code: "VALIDATION_ERROR",
+          message: "Invalid trip:resync payload.",
+        });
+        return;
+      }
+
+      void emitTripState(socket).catch(() => {
+        socket.emit(ServerToClientEvents.ERROR, {
+          code: "INTERNAL_ERROR",
+          message: "Failed to resync trip state.",
+        });
+      });
+    });
+
+    socket.on(ClientToServerEvents.LOCATION_UPDATE, (rawPayload: unknown) => {
+      void (async () => {
+        try {
+          const result = await locationService.handleLocationUpdate(
+            { participantId, roomId, role },
+            rawPayload
+          );
+          if (!result.ok) {
+            socket.emit(ServerToClientEvents.ERROR, {
+              code: result.code,
+              message: result.message,
+            });
+            return;
+          }
+
+          socket.to(roomCh).emit(ServerToClientEvents.TRIP_LOCATION, {
+            eventId: crypto.randomUUID(),
+            roomId,
+            roomStateVersion: result.roomStateVersion,
+            serverTimestamp: result.serverTimestamp,
+            location: result.location,
+          });
+        } catch {
+          socket.emit(ServerToClientEvents.ERROR, {
+            code: "INTERNAL_ERROR",
+            message: "Unable to process location update.",
+          });
+        }
+      })();
+    });
+
+    socket.on(ClientToServerEvents.LOCATION_STOP, () => {
+      void (async () => {
+        try {
+          const result = await locationService.handleLocationStop({
+            participantId,
+            roomId,
+            role,
+          });
+          if (!result.ok) {
+            socket.emit(ServerToClientEvents.ERROR, {
+              code: result.code,
+              message: result.message,
+            });
+            return;
+          }
+
+          socket.to(roomCh).emit(ServerToClientEvents.LOCATION_CLEARED, {
+            eventId: crypto.randomUUID(),
+            roomId,
+            roomStateVersion: result.roomStateVersion,
+            serverTimestamp: result.serverTimestamp,
+            participantId,
+          });
+        } catch {
+          socket.emit(ServerToClientEvents.ERROR, {
+            code: "INTERNAL_ERROR",
+            message: "Unable to clear location.",
+          });
+        }
+      })();
+    });
+
+    socket.on("disconnect", () => {
+      const set = socketsByParticipant.get(participantId);
+      if (set) {
+        set.delete(socket.id);
+        if (set.size > 0) {
+          return; // Participant still has another active socket open.
+        }
+        socketsByParticipant.delete(participantId);
+      }
+
+      void (async () => {
+        try {
+          const prisma = getPrisma();
+          const now = new Date();
+          const nowIso = now.toISOString();
+
+          const updated = await prisma.tripParticipant.findFirst({
+            where: { id: participantId, roomId },
+            select: {
+              status: true,
+              displayName: true,
+              role: true,
+              vehicleType: true,
+              room: { select: { status: true, version: true } },
+            },
+          });
+          if (!updated) return;
+
+          await prisma.tripParticipant.updateMany({
+            where: { id: participantId, roomId },
+            data: { isOnline: false, lastSeenAt: now },
+          });
+
+          if (!ACTIVE_ROOM_STATUSES.has(updated.room.status)) return;
+
+          const viewerCount = await countOnlineViewers(roomId);
+          io.to(roomCh).emit(ServerToClientEvents.PARTICIPANT_STATUS, {
+            eventId: crypto.randomUUID(),
+            roomId,
+            roomStateVersion: updated.room.version,
+            serverTimestamp: nowIso,
+            participantId,
+            displayName: updated.displayName,
+            role: updated.role,
+            vehicleType: updated.vehicleType,
+            membership: updated.status,
+            isOnline: false,
+            viewerCount,
+            lastSeenAt: nowIso,
+          });
+        } catch {
+          // Ignore teardown errors when room/participant was already purged.
+        }
+      })();
+    });
+  });
+
+  return {
+    io,
+    locationService,
+    close: () =>
+      new Promise<void>((resolve, reject) => {
+        socketsByParticipant.clear();
+        void io.close((err) => {
+          if (err) reject(err);
+          else resolve();
+        });
+      }),
+  };
+}

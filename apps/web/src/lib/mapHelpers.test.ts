@@ -3,26 +3,8 @@ import {
   computeDualAges,
   formatDirectDistance,
   interpolateLatLng,
-  parsePocKeyFromHash,
   shouldShowHeading,
-} from "./pocMapHelpers";
-
-describe("parsePocKeyFromHash", () => {
-  it("extracts k from a valid URL hash fragment", () => {
-    expect(parsePocKeyFromHash("#k=abc123secret")).toBe("abc123secret");
-    expect(parsePocKeyFromHash("#foo=1&k=token-99&bar=2")).toBe("token-99");
-    expect(parsePocKeyFromHash("#k=trimmed%20key")).toBe("trimmed key");
-  });
-
-  it("returns null for empty, missing, or query-only strings", () => {
-    expect(parsePocKeyFromHash("")).toBeNull();
-    expect(parsePocKeyFromHash("#")).toBeNull();
-    expect(parsePocKeyFromHash("#k=")).toBeNull();
-    expect(parsePocKeyFromHash("#k=%20%20")).toBeNull();
-    expect(parsePocKeyFromHash("#other=abc")).toBeNull();
-    expect(parsePocKeyFromHash("?k=should-never-read-query")).toBeNull();
-  });
-});
+} from "./mapHelpers";
 
 describe("shouldShowHeading", () => {
   it("suppresses heading arrows below 1.5 m/s or when speed/heading is null or non-finite", () => {
@@ -106,7 +88,6 @@ describe("computeDualAges (ADR-021 receivedAt vs capturedAt with serverOffset)",
   });
 
   it("applies serverOffset so a 2-minute client clock skew does not cause false stale badges", () => {
-    // Client clock is 120s AHEAD of server clock: serverOffset = serverTime - clientNow = -120_000
     const clientNowMs = baseServerNow + 120_000;
     const serverOffsetMs = baseServerNow - clientNowMs;
 

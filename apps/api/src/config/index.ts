@@ -42,7 +42,6 @@ export const EnvConfigSchema = z
       .enum(["true", "false"])
       .optional()
       .transform((v) => v === "true"),
-    POC_KEY: z.string().optional(),
   })
   .transform((env) => ({
     nodeEnv: env.NODE_ENV,
@@ -53,7 +52,6 @@ export const EnvConfigSchema = z
     corsOrigin: env.CORS_ORIGIN,
     publicWebUrl: env.PUBLIC_WEB_URL ?? env.CORS_ORIGIN,
     tripCreationDisabled: env.TRIP_CREATION_DISABLED,
-    pocKey: env.POC_KEY,
   }));
 
 export type EnvConfig = z.infer<typeof EnvConfigSchema>;

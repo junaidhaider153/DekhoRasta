@@ -21,7 +21,7 @@ import {
   shouldShowHeading,
   type DualAgeStatus,
   type LatLngPoint,
-} from "@/lib/pocMapHelpers";
+} from "@/lib/mapHelpers";
 
 const DEFAULT_CENTER: [number, number] = [74.27, 31.49];
 const DEFAULT_ZOOM = 11;
