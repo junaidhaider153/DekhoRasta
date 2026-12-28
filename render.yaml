@@ -5,7 +5,7 @@ services:
     plan: free
     region: singapore
     # rootDir intentionally omitted (repository root) so pnpm-lock.yaml and packages/contracts remain accessible.
-    buildCommand: pnpm install --frozen-lockfile
+    buildCommand: pnpm install --frozen-lockfile && pnpm db:generate
     startCommand: pnpm --filter @rastalive/api start
     healthCheckPath: /health/live
     envVars:
@@ -13,6 +13,8 @@ services:
         value: production
       - key: NODE_VERSION
         value: "24"
+      - key: DATABASE_URL
+        sync: false
       - key: CORS_ORIGIN
         sync: false
       - key: POC_KEY

@@ -18,10 +18,13 @@
     "test:integration": "vitest run --passWithNoTests --config vitest.integration.config.ts"
   },
   "dependencies": {
+    "@prisma/adapter-pg": "~7.10.1",
+    "@prisma/client": "~7.10.1",
     "@rastalive/contracts": "workspace:*",
     "cors": "^2.8.5",
     "dotenv": "^16.4.0",
     "express": "^5.2.1",
+    "pg": "^8.13.0",
     "socket.io": "^4.8.4",
     "tsx": "^4.23.0"
   },
@@ -30,6 +33,7 @@
     "@types/cors": "^2.8.17",
     "@types/express": "^5.0.0",
     "@types/node": "^24.0.0",
+    "@types/pg": "^8.11.10",
     "eslint": "^10.17.0",
     "socket.io-client": "^4.8.4",
     "typescript": "~5.9.0",

@@ -3,6 +3,7 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createApp, normalizeOrigin } from "./app";
+import { closeDatabaseClient } from "./db/prisma";
 import { attachPocRealtime } from "./poc/pocRealtime";
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
@@ -41,7 +42,8 @@ function shutdown(signal: string): void {
   console.log(`Received ${signal}; shutting down RastaLive API...`);
   const forceTimer = setTimeout(() => process.exit(0), 5_000);
   forceTimer.unref();
-  void pocRealtime.close().finally(() => {
+
+  void Promise.allSettled([pocRealtime.close(), closeDatabaseClient()]).finally(() => {
     server.close(() => {
       clearTimeout(forceTimer);
       process.exit(0);
