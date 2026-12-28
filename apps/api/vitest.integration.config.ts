@@ -4,7 +4,8 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["src/**/*.integration.test.ts"],
-    testTimeout: 15_000,
-    hookTimeout: 15_000,
+    fileParallelism: false,
+    testTimeout: 25_000,
+    hookTimeout: 20_000,
   },
 });

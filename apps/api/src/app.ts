@@ -1,11 +1,21 @@
 import cors from "cors";
 import express from "express";
 import { ErrorEnvelopeSchema } from "@rastalive/contracts";
-import { checkDatabaseReadiness, type DatabaseReadinessResult } from "./db/prisma";
+import type { AppConfig } from "./config";
+import {
+  checkDatabaseReadiness,
+  getPrismaClient,
+  type DatabaseReadinessResult,
+} from "./db/prisma";
+import type { PrismaClient } from "./generated/prisma/client";
+import { errorHandler } from "./middleware/errorHandler";
+import { createTripRoomRouter } from "./modules/trip-room/tripRoomRoutes";
 
 export interface CreateAppOptions {
   corsOrigin: string;
   checkReadiness?: () => Promise<DatabaseReadinessResult>;
+  config?: AppConfig;
+  getPrisma?: () => PrismaClient;
 }
 
 export function normalizeOrigin(origin: string): string {
@@ -61,6 +71,16 @@ export function createApp(options: CreateAppOptions): express.Express {
     });
   });
 
+  if (options.config) {
+    app.use(
+      "/api/v1",
+      createTripRoomRouter({
+        config: options.config,
+        getPrisma: options.getPrisma ?? getPrismaClient,
+      })
+    );
+  }
+
   app.use((_req, res) => {
     const body = ErrorEnvelopeSchema.parse({
       error: {
@@ -70,6 +90,8 @@ export function createApp(options: CreateAppOptions): express.Express {
     });
     res.status(404).json(body);
   });
+
+  app.use(errorHandler);
 
   return app;
 }
