@@ -21,6 +21,7 @@ import {
 } from "@rastalive/contracts";
 import type { AppConfig } from "../../config";
 import type { PrismaClient, VehicleType } from "../../generated/prisma/client";
+import { FlareService } from "../flare/flareService";
 import { LocationService } from "../location/locationService";
 import { verifyParticipantJwt } from "../participant/sessionJwt";
 import { TripRoomService } from "../trip-room/tripRoomService";
@@ -49,6 +50,7 @@ export interface RealtimeGatewayHandle {
     RealtimeSocketData
   >;
   locationService: LocationService;
+  flareService: FlareService;
   close(): Promise<void>;
 }
 
@@ -67,6 +69,7 @@ export function attachRealtimeGateway(
   const { config, getPrisma } = options;
   const tripRoomService = new TripRoomService({ config, getPrisma });
   const locationService = new LocationService({ config, getPrisma });
+  const flareService = new FlareService({ config, getPrisma });
 
   const io = new Server<
     ClientToServerEventMap,
@@ -389,6 +392,83 @@ export function attachRealtimeGateway(
       })();
     });
 
+    socket.on(
+      ClientToServerEvents.ROADFLARE_CREATE,
+      (
+        rawPayload: unknown,
+        ack?: (res: { ok: boolean; flareId?: string; error?: string }) => void
+      ) => {
+        void (async () => {
+          try {
+            const result = await flareService.createFlare(
+              { participantId, roomId, role },
+              rawPayload
+            );
+
+            if (!result.ok) {
+              socket.emit(ServerToClientEvents.ERROR, {
+                code: result.code,
+                message: result.message,
+              });
+              ack?.({ ok: false, error: result.code });
+              return;
+            }
+
+            // Persist-before-ack: PostgreSQL COMMIT has already succeeded before ack or broadcast.
+            ack?.({ ok: true, flareId: result.flare.id });
+
+            if (!result.duplicate) {
+              io.to(roomCh).emit(ServerToClientEvents.ROADFLARE_CREATED, {
+                eventId: crypto.randomUUID(),
+                roomId,
+                roomStateVersion: result.roomStateVersion,
+                serverTimestamp: result.serverTimestamp,
+                flare: result.flare,
+              });
+            }
+          } catch {
+            socket.emit(ServerToClientEvents.ERROR, {
+              code: "INTERNAL_ERROR",
+              message: "Unable to create Road Flare.",
+            });
+            ack?.({ ok: false, error: "INTERNAL_ERROR" });
+          }
+        })();
+      }
+    );
+
+    socket.on(ClientToServerEvents.ROADFLARE_RESOLVE, (rawPayload: unknown) => {
+      void (async () => {
+        try {
+          const result = await flareService.resolveFlare(
+            { participantId, roomId, role },
+            rawPayload
+          );
+
+          if (!result.ok) {
+            socket.emit(ServerToClientEvents.ERROR, {
+              code: result.code,
+              message: result.message,
+            });
+            return;
+          }
+
+          io.to(roomCh).emit(ServerToClientEvents.ROADFLARE_RESOLVED, {
+            eventId: crypto.randomUUID(),
+            roomId,
+            roomStateVersion: result.roomStateVersion,
+            serverTimestamp: result.serverTimestamp,
+            flareId: result.flareId,
+          });
+        } catch {
+          socket.emit(ServerToClientEvents.ERROR, {
+            code: "INTERNAL_ERROR",
+            message: "Unable to resolve Road Flare.",
+          });
+        }
+      })();
+    });
+
     socket.on("disconnect", () => {
       const set = socketsByParticipant.get(participantId);
       if (set) {
@@ -449,6 +529,7 @@ export function attachRealtimeGateway(
   return {
     io,
     locationService,
+    flareService,
     close: () =>
       new Promise<void>((resolve, reject) => {
         socketsByParticipant.clear();

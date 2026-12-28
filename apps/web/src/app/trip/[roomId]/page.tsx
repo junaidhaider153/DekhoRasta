@@ -8,6 +8,8 @@ import {
   ClientToServerEvents,
   LocationClearedEventSchema,
   ParticipantStatusEventSchema,
+  RoadFlareCreatedEventSchema,
+  RoadFlareResolvedEventSchema,
   ServerToClientEvents,
   ShortCodeSchema,
   TripErrorPayloadSchema,
@@ -18,10 +20,20 @@ import {
   googleMapsDeepLink,
   haversineMeters,
   type ParticipantDto,
+  type RoadFlareDto,
   type TripSnapshot,
 } from "@rastalive/contracts";
+import { ActiveFlareBanner } from "@/components/ActiveFlareBanner";
+import { FlareBar } from "@/components/FlareBar";
 import { LiveTripMap } from "@/components/LiveTripMap";
 import { ShareInviteModal } from "@/components/ShareInviteModal";
+import {
+  canRoleSendFlare,
+  filterActiveFlares,
+  primeAudioContext,
+  triggerFlareAlertFeedback,
+  type AudioContextLike,
+} from "@/lib/flareHelpers";
 import {
   ApiClientError,
   getTripState,
@@ -74,8 +86,10 @@ export default function TripRoomPage() {
 
   const [snapshot, setSnapshot] = useState<TripSnapshot | null>(null);
   const [participantsById, setParticipantsById] = useState<Record<string, ParticipantDto>>({});
+  const [flaresById, setFlaresById] = useState<Record<string, RoadFlareDto>>({});
   const [viewerCount, setViewerCount] = useState(0);
   const [referenceParticipantId, setReferenceParticipantId] = useState<string | null>(null);
+  const [activeSocket, setActiveSocket] = useState<Socket | null>(null);
 
   const [connectionBadge, setConnectionBadge] = useState<ConnectionBadge>("CONNECTING");
   const [terminalError, setTerminalError] = useState<UiErrorState | null>(null);
@@ -95,6 +109,7 @@ export default function TripRoomPage() {
   const hasConnectedOnceRef = useRef(false);
   const socketRef = useRef<Socket | null>(null);
   const trackerRef = useRef<GeoTracker | null>(null);
+  const audioCtxRef = useRef<AudioContextLike | null>(null);
 
   const styleUrl = (process.env.NEXT_PUBLIC_MAP_STYLE_URL ?? DEFAULT_STYLE_URL).trim();
 
@@ -159,6 +174,12 @@ export default function TripRoomPage() {
       nextMap[participant.id] = participant;
     }
     setParticipantsById(nextMap);
+
+    const nextFlares: Record<string, RoadFlareDto> = {};
+    for (const flare of nextSnap.activeFlares) {
+      nextFlares[flare.id] = flare;
+    }
+    setFlaresById(nextFlares);
   }, []);
 
   const handleTerminalExit = useCallback(
@@ -228,6 +249,7 @@ export default function TripRoomPage() {
       token: session.sessionToken,
     });
     socketRef.current = socket;
+    setActiveSocket(socket);
 
     const tracker = canRoleShareLocation(session.role)
       ? new GeoTracker({
@@ -406,6 +428,28 @@ export default function TripRoomPage() {
       });
     });
 
+    socket.on(ServerToClientEvents.ROADFLARE_CREATED, (raw: unknown) => {
+      const parsed = RoadFlareCreatedEventSchema.safeParse(raw);
+      if (!parsed.success) return;
+      const { flare } = parsed.data;
+      setFlaresById((prev) => ({ ...prev, [flare.id]: flare }));
+      if (flare.participantId !== session.participantId) {
+        triggerFlareAlertFeedback(flare.flareType, audioCtxRef);
+      }
+    });
+
+    socket.on(ServerToClientEvents.ROADFLARE_RESOLVED, (raw: unknown) => {
+      const parsed = RoadFlareResolvedEventSchema.safeParse(raw);
+      if (!parsed.success) return;
+      const { flareId } = parsed.data;
+      setFlaresById((prev) => {
+        if (!(flareId in prev)) return prev;
+        const next = { ...prev };
+        delete next[flareId];
+        return next;
+      });
+    });
+
     socket.on(ServerToClientEvents.TRIP_ENDED, (raw: unknown) => {
       const parsed = TripTerminalEventSchema.safeParse(raw);
       if (parsed.success) {
@@ -438,12 +482,22 @@ export default function TripRoomPage() {
       socket.removeAllListeners();
       socket.disconnect();
       socketRef.current = null;
+      setActiveSocket(null);
     };
   }, [session, roomId, applySnapshot, handleLocalEmit, handleTerminalExit]);
 
   const handleStartSharing = useCallback(() => {
+    primeAudioContext(audioCtxRef);
     setTransientError(null);
     trackerRef.current?.start();
+  }, []);
+
+  const handleResolveFlare = useCallback((flareId: string) => {
+    socketRef.current?.emit(ClientToServerEvents.ROADFLARE_RESOLVE, { flareId });
+  }, []);
+
+  const handlePrimeAudio = useCallback(() => {
+    primeAudioContext(audioCtxRef);
   }, []);
 
   const handleStopSharing = useCallback(() => {
@@ -518,6 +572,17 @@ export default function TripRoomPage() {
     }
     return participants.find((p) => p.location !== null) ?? null;
   }, [participants, referenceParticipantId, session]);
+
+  const visibleActiveFlares = useMemo(() => {
+    return filterActiveFlares(Object.values(flaresById), nowMs, serverOffsetMs);
+  }, [flaresById, nowMs, serverOffsetMs]);
+
+  const selfCoords = useMemo(() => {
+    if (!session) return null;
+    const selfLoc = participantsById[session.participantId]?.location;
+    if (!selfLoc) return null;
+    return { lat: selfLoc.lat, lng: selfLoc.lng };
+  }, [participantsById, session]);
 
   if (!sessionChecked) {
     return (
@@ -601,6 +666,7 @@ export default function TripRoomPage() {
 
   const isCreator = session.role === "CREATOR";
   const canShare = canRoleShareLocation(session.role);
+  const canSendFlare = canRoleSendFlare(session.role);
   const isSharingActive = geoStatus.state === "STARTING" || geoStatus.state === "SHARING";
   const effectiveShortCode = snapshot?.shortCode ?? creatorShortCode;
   const effectiveExpiresAt = snapshot?.expiresAt ?? session.expiresAt;
@@ -659,6 +725,16 @@ export default function TripRoomPage() {
           </Link>
         </div>
       </header>
+
+      {/* Active Road Flare Banner (auto-clears on expiry tick) */}
+      <ActiveFlareBanner
+        flares={visibleActiveFlares}
+        currentParticipantId={session.participantId}
+        currentRole={session.role}
+        nowMs={nowMs}
+        serverOffsetMs={serverOffsetMs}
+        onResolve={handleResolveFlare}
+      />
 
       {/* Destination Banner with 1-tap Google Maps handoff (CLIENT_SPEC.md §4 pause confirmation) */}
       {snapshot?.destination ? (
@@ -761,6 +837,7 @@ export default function TripRoomPage() {
           styleUrl={styleUrl}
           referenceParticipantId={activeReference?.id ?? null}
           destination={snapshot?.destination ?? null}
+          activeFlares={visibleActiveFlares}
         />
       </div>
 
@@ -769,6 +846,17 @@ export default function TripRoomPage() {
         aria-label="Convoy controls and participants"
         className="border-t border-slate-800 bg-slate-900/95 px-3 py-2.5 sm:px-4"
       >
+        {/* Durable Road Flare Bar (hidden for VIEWER roles) */}
+        {canSendFlare ? (
+          <div className="mb-2.5 border-b border-slate-800/80 pb-2">
+            <FlareBar
+              socket={activeSocket}
+              coords={selfCoords}
+              onUserGesture={handlePrimeAudio}
+            />
+          </div>
+        ) : null}
+
         <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
           {canShare ? (
             isSharingActive ? (

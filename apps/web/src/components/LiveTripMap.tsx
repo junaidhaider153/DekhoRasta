@@ -13,7 +13,9 @@ import {
   classifyAccuracy,
   haversineMeters,
   type ParticipantDto,
+  type RoadFlareDto,
 } from "@rastalive/contracts";
+import { getFlareMeta } from "@/lib/flareHelpers";
 import {
   computeDualAges,
   formatDirectDistance,
@@ -40,6 +42,7 @@ export interface LiveTripMapProps {
   styleUrl: string;
   referenceParticipantId?: string | null;
   destination?: MapDestination | null;
+  activeFlares?: RoadFlareDto[];
 }
 
 interface MarkerAnimState {
@@ -147,11 +150,13 @@ export function LiveTripMap({
   styleUrl,
   referenceParticipantId,
   destination,
+  activeFlares,
 }: LiveTripMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
   const markersRef = useRef<Map<string, MarkerAnimState>>(new Map());
   const destMarkerRef = useRef<Marker | null>(null);
+  const flareMarkersRef = useRef<Map<string, Marker>>(new Map());
   const rafIdRef = useRef<number | null>(null);
   const hasAutoFittedRef = useRef(false);
   const [mapUnavailableReason, setMapUnavailableReason] = useState<string | null>(null);
@@ -236,6 +241,7 @@ export function LiveTripMap({
     }
 
     const markers = markersRef.current;
+    const flareMarkers = flareMarkersRef.current;
 
     return () => {
       disposed = true;
@@ -244,6 +250,10 @@ export function LiveTripMap({
         state.marker.remove();
       }
       markers.clear();
+      for (const marker of flareMarkers.values()) {
+        marker.remove();
+      }
+      flareMarkers.clear();
       if (destMarkerRef.current) {
         destMarkerRef.current.remove();
         destMarkerRef.current = null;
@@ -305,6 +315,51 @@ export function LiveTripMap({
       .setLngLat([destination.lng, destination.lat])
       .addTo(map);
   }, [destination, mapUnavailableReason]);
+
+  // Imperatively sync active Road Flare markers on the map.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || mapUnavailableReason) return;
+
+    const flares = activeFlares ?? [];
+    const activeFlareIds = new Set<string>();
+
+    for (const flare of flares) {
+      activeFlareIds.add(flare.id);
+      if (flareMarkersRef.current.has(flare.id)) continue;
+
+      const meta = getFlareMeta(flare.flareType);
+      const badge = document.createElement("div");
+      badge.style.display = "flex";
+      badge.style.alignItems = "center";
+      badge.style.gap = "4px";
+      badge.style.padding = "3px 8px";
+      badge.style.borderRadius = "9999px";
+      badge.style.backgroundColor = meta.urgent
+        ? "rgba(185, 28, 28, 0.95)"
+        : "rgba(180, 83, 9, 0.95)";
+      badge.style.border = "1.5px solid #ffffff";
+      badge.style.color = "#ffffff";
+      badge.style.fontSize = "11px";
+      badge.style.fontWeight = "700";
+      badge.style.whiteSpace = "nowrap";
+      badge.style.boxShadow = "0 2px 8px rgba(0, 0, 0, 0.45)";
+      badge.style.pointerEvents = "none";
+      badge.textContent = `${meta.icon} ${meta.label} · ${flare.displayName}`;
+
+      const marker = new Marker({ element: badge, anchor: "bottom" })
+        .setLngLat([flare.lng, flare.lat])
+        .addTo(map);
+      flareMarkersRef.current.set(flare.id, marker);
+    }
+
+    for (const [id, marker] of flareMarkersRef.current.entries()) {
+      if (!activeFlareIds.has(id)) {
+        marker.remove();
+        flareMarkersRef.current.delete(id);
+      }
+    }
+  }, [activeFlares, mapUnavailableReason]);
 
   // Imperatively sync markers, glide animations, heading arrows, and dual-age badges.
   useEffect(() => {
