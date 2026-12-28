@@ -1,6 +1,7 @@
 import {
   CreateTripBodySchema,
   CreateTripResponseSchema,
+  EndTripBodySchema,
   JoinTripBodySchema,
   JoinTripResponseSchema,
   PreviewTripBodySchema,
@@ -24,6 +25,7 @@ import {
   verifyInviteTokenDigest,
 } from "../invitation/inviteCrypto";
 import { signParticipantJwt } from "../participant/sessionJwt";
+import { purgeRoom, type PurgeRoomNotifier } from "./purgeRoom";
 
 const ACTIVE_ROOM_STATUSES = ["CREATED", "ACTIVE", "ALERTED"] as const;
 const TERMINAL_ROOM_STATUSES = new Set<string>(["COMPLETED", "EXPIRED", "KILLED"]);
@@ -32,6 +34,7 @@ const SHORT_CODE_MAX_RETRIES = 5;
 export interface TripRoomServiceDeps {
   getPrisma: () => PrismaClient;
   config: AppConfig;
+  getPurgeNotifier?: () => PurgeRoomNotifier | null;
 }
 
 type PrismaLike = PrismaClient | Prisma.TransactionClient;
@@ -82,10 +85,12 @@ function formatAdvisoryMessage(alertType: string): string {
 export class TripRoomService {
   private readonly getPrisma: () => PrismaClient;
   private readonly config: AppConfig;
+  private readonly getPurgeNotifier: () => PurgeRoomNotifier | null;
 
   constructor(deps: TripRoomServiceDeps) {
     this.getPrisma = deps.getPrisma;
     this.config = deps.config;
+    this.getPurgeNotifier = deps.getPurgeNotifier ?? (() => null);
   }
 
   public async buildTripSnapshot(
@@ -679,5 +684,52 @@ export class TripRoomService {
   public async getTripState(roomId: string, callerRole: ParticipantRole): Promise<TripSnapshot> {
     const prisma = this.getPrisma();
     return this.buildTripSnapshot(prisma, roomId, callerRole);
+  }
+
+  public async endTrip(params: {
+    roomId: string;
+    participantId: string;
+    role: ParticipantRole;
+    rawBody: unknown;
+  }): Promise<{ roomId: string; status: "COMPLETED" | "KILLED"; endedAt: string }> {
+    const body = EndTripBodySchema.parse(params.rawBody);
+    const prisma = this.getPrisma();
+
+    const roomMeta = await prisma.tripRoom.findUnique({
+      where: { id: params.roomId },
+      select: { mode: true },
+    });
+    if (!roomMeta) {
+      throw new AppError(404, "TRIP_NOT_FOUND", "Trip room not found.");
+    }
+
+    const canEnd =
+      params.role === "CREATOR" || (roomMeta.mode === "SAFE_TRIP" && params.role === "TRAVELER");
+    if (!canEnd) {
+      throw new AppError(
+        403,
+        "FORBIDDEN",
+        "Only the trip creator can complete or kill this room."
+      );
+    }
+
+    const reason = body.action === "KILL" ? "KILLED" : "COMPLETED";
+    const result = await purgeRoom({
+      getPrisma: this.getPrisma,
+      roomId: params.roomId,
+      reason,
+      actorId: params.participantId,
+      notifier: this.getPurgeNotifier(),
+    });
+
+    if (result.notFound) {
+      throw new AppError(404, "TRIP_NOT_FOUND", "Trip room not found.");
+    }
+
+    return {
+      roomId: result.roomId,
+      status: result.status === "KILLED" ? "KILLED" : "COMPLETED",
+      endedAt: result.endedAt,
+    };
   }
 }

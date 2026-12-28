@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { mapErrorToUiState } from "./apiClient";
+import { mapErrorToUiState, mapTerminalReasonToUiState } from "./apiClient";
 import {
   canRoleShareLocation,
+  cleanupRoomClientState,
   clearCreatorInviteCache,
   clearPendingInvite,
   clearRoomSession,
@@ -166,5 +167,56 @@ describe("CLIENT_SPEC.md §7 error-state mapping & terminal socket errors", () =
     expect(isTerminalSocketError("PARTICIPANT_REMOVED")).toBe(true);
     expect(isTerminalSocketError("TRIP_ENDED")).toBe(true);
     expect(isTerminalSocketError("xhr poll error")).toBe(false);
+  });
+
+  it("maps terminal KILLED, COMPLETED, and EXPIRED reasons and clears all client room storage", () => {
+    const killed = mapTerminalReasonToUiState("KILLED");
+    expect(killed.title).toContain("Room Killed");
+    expect(killed.clearSession).toBe(true);
+
+    const completed = mapTerminalReasonToUiState("COMPLETED");
+    expect(completed.title).toBe("Trip Completed");
+    expect(completed.clearSession).toBe(true);
+
+    const expired = mapTerminalReasonToUiState("EXPIRED");
+    expect(expired.title).toBe("Trip Expired");
+    expect(expired.clearSession).toBe(true);
+
+    const local = createMemoryStorage();
+    const session = createMemoryStorage();
+    const roomId = "11111111-1111-4111-8111-111111111111";
+
+    saveRoomSession(
+      {
+        roomId,
+        participantId: "22222222-2222-4222-8222-222222222222",
+        sessionToken: "eyJhbGciOiJIUzI1NiJ9.payload.sig",
+        role: "CREATOR",
+        inviteUrl: "https://dekhorasta.vercel.app/join#t=aBcDeFgHiJkLmNoPqRsTuVwXyZ012345",
+        shortCode: "K7M4P9",
+        lastSequence: 4,
+        expiresAt: "2026-12-29T12:00:00.000Z",
+      },
+      local
+    );
+    saveCreatorInviteCache(
+      roomId,
+      {
+        inviteUrl: "https://dekhorasta.vercel.app/join#t=aBcDeFgHiJkLmNoPqRsTuVwXyZ012345",
+        shortCode: "K7M4P9",
+      },
+      session
+    );
+    session.setItem(`rl:seq:${roomId}`, "4");
+
+    cleanupRoomClientState(roomId, local, session);
+    expect(readRoomSession(roomId, local)).toBeNull();
+    expect(readCreatorInviteCache(roomId, session)).toBeNull();
+    expect(session.getItem(`rl:seq:${roomId}`)).toBeNull();
+
+    // Private browsing throwing storage must never throw during terminal cleanup
+    expect(() =>
+      cleanupRoomClientState(roomId, createThrowingStorage(), createThrowingStorage())
+    ).not.toThrow();
   });
 });

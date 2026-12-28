@@ -5,11 +5,13 @@ import {
   createAuthSessionMiddleware,
   getParticipantSession,
 } from "../../middleware/authSession";
+import type { PurgeRoomNotifier } from "./purgeRoom";
 import { TripRoomService } from "./tripRoomService";
 
 export interface TripRoomRouterDeps {
   getPrisma: () => PrismaClient;
   config: AppConfig;
+  getPurgeNotifier?: () => PurgeRoomNotifier | null;
 }
 
 export function createTripRoomRouter(deps: TripRoomRouterDeps): Router {
@@ -39,6 +41,17 @@ export function createTripRoomRouter(deps: TripRoomRouterDeps): Router {
     const session = getParticipantSession(res);
     const snapshot = await service.getTripState(session.roomId, session.role);
     res.status(200).json(snapshot);
+  });
+
+  router.post("/trips/:id/end", requireParticipantSession, async (req, res) => {
+    const session = getParticipantSession(res);
+    const ended = await service.endTrip({
+      roomId: session.roomId,
+      participantId: session.participantId,
+      role: session.role,
+      rawBody: req.body,
+    });
+    res.status(200).json(ended);
   });
 
   return router;

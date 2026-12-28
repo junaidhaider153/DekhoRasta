@@ -24,6 +24,7 @@ import {
   type TripSnapshot,
 } from "@rastalive/contracts";
 import { ActiveFlareBanner } from "@/components/ActiveFlareBanner";
+import { EndTripModal } from "@/components/EndTripModal";
 import { FlareBar } from "@/components/FlareBar";
 import { LiveTripMap } from "@/components/LiveTripMap";
 import { ShareInviteModal } from "@/components/ShareInviteModal";
@@ -36,8 +37,11 @@ import {
 } from "@/lib/flareHelpers";
 import {
   ApiClientError,
+  endTrip,
   getTripState,
   mapErrorToUiState,
+  mapTerminalReasonToUiState,
+  type TerminalReason,
   type UiErrorState,
 } from "@/lib/apiClient";
 import {
@@ -49,8 +53,7 @@ import {
 import { computeDualAges, formatDirectDistance } from "@/lib/mapHelpers";
 import {
   canRoleShareLocation,
-  clearCreatorInviteCache,
-  clearRoomSession,
+  cleanupRoomClientState,
   normalizeShortCodeInput,
   readCreatorInviteCache,
   readRoomSession,
@@ -83,6 +86,9 @@ export default function TripRoomPage() {
   const [creatorInviteUrl, setCreatorInviteUrl] = useState<string | null>(null);
   const [creatorShortCode, setCreatorShortCode] = useState<string | null>(null);
   const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [endModalOpen, setEndModalOpen] = useState(false);
+  const [endingTrip, setEndingTrip] = useState(false);
+  const [endTripError, setEndTripError] = useState<string | null>(null);
 
   const [snapshot, setSnapshot] = useState<TripSnapshot | null>(null);
   const [participantsById, setParticipantsById] = useState<Record<string, ParticipantDto>>({});
@@ -183,7 +189,7 @@ export default function TripRoomPage() {
   }, []);
 
   const handleTerminalExit = useCallback(
-    (code: string) => {
+    (codeOrReason: string, explicitReason?: TerminalReason) => {
       trackerRef.current?.stop({ emitStop: false });
       trackerRef.current = null;
       if (socketRef.current) {
@@ -191,10 +197,16 @@ export default function TripRoomPage() {
         socketRef.current.disconnect();
         socketRef.current = null;
       }
-      const uiState = mapErrorToUiState(code);
+      setActiveSocket(null);
+      setShareModalOpen(false);
+      setEndModalOpen(false);
+
+      const uiState = explicitReason
+        ? mapTerminalReasonToUiState(explicitReason)
+        : mapErrorToUiState(codeOrReason);
+
       if (uiState.clearSession && roomId) {
-        clearRoomSession(roomId);
-        clearCreatorInviteCache(roomId);
+        cleanupRoomClientState(roomId);
       }
       setTerminalError(uiState);
     },
@@ -453,14 +465,14 @@ export default function TripRoomPage() {
     socket.on(ServerToClientEvents.TRIP_ENDED, (raw: unknown) => {
       const parsed = TripTerminalEventSchema.safeParse(raw);
       if (parsed.success) {
-        handleTerminalExit("TRIP_ENDED");
+        handleTerminalExit("TRIP_ENDED", parsed.data.reason);
       }
     });
 
     socket.on(ServerToClientEvents.TRIP_KILLED, (raw: unknown) => {
       const parsed = TripTerminalEventSchema.safeParse(raw);
       if (parsed.success) {
-        handleTerminalExit("TRIP_ENDED");
+        handleTerminalExit("TRIP_ENDED", "KILLED");
       }
     });
 
@@ -499,6 +511,31 @@ export default function TripRoomPage() {
   const handlePrimeAudio = useCallback(() => {
     primeAudioContext(audioCtxRef);
   }, []);
+
+  const handleConfirmEndTrip = useCallback(
+    async (action: "COMPLETE" | "KILL") => {
+      if (!session) return;
+      setEndTripError(null);
+      setEndingTrip(true);
+      try {
+        const res = await endTrip(session.roomId, session.sessionToken, action);
+        handleTerminalExit("TRIP_ENDED", res.status === "KILLED" ? "KILLED" : "COMPLETED");
+      } catch (err) {
+        if (err instanceof ApiClientError) {
+          if (err.code === "TRIP_ENDED") {
+            handleTerminalExit("TRIP_ENDED", action === "KILL" ? "KILLED" : "COMPLETED");
+            return;
+          }
+          setEndTripError(mapErrorToUiState(err.code).description);
+        } else {
+          setEndTripError("Could not end trip room. Check your connection and retry.");
+        }
+      } finally {
+        setEndingTrip(false);
+      }
+    },
+    [session, handleTerminalExit]
+  );
 
   const handleStopSharing = useCallback(() => {
     trackerRef.current?.stop();
@@ -709,13 +746,25 @@ export default function TripRoomPage() {
 
         <div className="flex items-center gap-2">
           {isCreator ? (
-            <button
-              type="button"
-              onClick={() => setShareModalOpen(true)}
-              className="min-h-[40px] rounded-lg bg-emerald-600 px-3.5 text-xs font-semibold text-white hover:bg-emerald-500"
-            >
-              Share / QR
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => setShareModalOpen(true)}
+                className="min-h-[40px] rounded-lg bg-emerald-600 px-3.5 text-xs font-semibold text-white hover:bg-emerald-500"
+              >
+                Share / QR
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEndTripError(null);
+                  setEndModalOpen(true);
+                }}
+                className="min-h-[40px] rounded-lg border border-red-500/70 bg-red-950/80 px-3 text-xs font-semibold text-red-100 hover:bg-red-900"
+              >
+                End / Kill
+              </button>
+            </>
           ) : null}
           <Link
             href="/"
@@ -996,6 +1045,15 @@ export default function TripRoomPage() {
         inviteUrl={creatorInviteUrl}
         shortCode={effectiveShortCode}
         expiresAt={effectiveExpiresAt}
+      />
+
+      <EndTripModal
+        open={endModalOpen}
+        onClose={() => setEndModalOpen(false)}
+        title={snapshot?.title ?? "DekhoRasta Convoy"}
+        submitting={endingTrip}
+        error={endTripError}
+        onConfirmAction={handleConfirmEndTrip}
       />
     </div>
   );

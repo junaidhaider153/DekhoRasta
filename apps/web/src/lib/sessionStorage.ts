@@ -237,6 +237,26 @@ export function clearCreatorInviteCache(
   }
 }
 
+/**
+ * Atomically clears all localStorage & sessionStorage records for an ended/killed room.
+ */
+export function cleanupRoomClientState(
+  roomId: string,
+  localStore: StorageLike | null = getDefaultLocalStorage(),
+  sessionStore: StorageLike | null = getDefaultSessionStorage()
+): void {
+  if (!roomId) return;
+  clearRoomSession(roomId, localStore);
+  clearCreatorInviteCache(roomId, sessionStore);
+  if (sessionStore) {
+    try {
+      sessionStore.removeItem(`rl:seq:${roomId}`);
+    } catch {
+      // Ignore private-browsing storage errors.
+    }
+  }
+}
+
 export function canRoleShareLocation(role: ParticipantRole): boolean {
   return role === "CREATOR" || role === "TRAVELER";
 }

@@ -24,6 +24,7 @@ import type { PrismaClient, VehicleType } from "../../generated/prisma/client";
 import { FlareService } from "../flare/flareService";
 import { LocationService } from "../location/locationService";
 import { verifyParticipantJwt } from "../participant/sessionJwt";
+import type { PurgeNotificationPayload, PurgeRoomNotifier } from "../trip-room/purgeRoom";
 import { TripRoomService } from "../trip-room/tripRoomService";
 
 const MAX_HTTP_BUFFER_SIZE_BYTES = 10_000;
@@ -42,7 +43,7 @@ export interface AttachRealtimeGatewayOptions {
   getPrisma: () => PrismaClient;
 }
 
-export interface RealtimeGatewayHandle {
+export interface RealtimeGatewayHandle extends PurgeRoomNotifier {
   io: Server<
     ClientToServerEventMap,
     ServerToClientEventMap,
@@ -526,10 +527,38 @@ export function attachRealtimeGateway(
     });
   });
 
+  const notifyRoomPurged = async (payload: PurgeNotificationPayload): Promise<void> => {
+    const ch = roomChannel(payload.roomId);
+    const roomSockets = await io.in(ch).fetchSockets();
+    for (const sock of roomSockets) {
+      locationService.clearParticipantMemory(sock.data.participantId);
+      flareService.clearParticipantMemory(sock.data.participantId);
+      socketsByParticipant.delete(sock.data.participantId);
+    }
+
+    const terminalEvent =
+      payload.reason === "KILLED"
+        ? ServerToClientEvents.TRIP_KILLED
+        : ServerToClientEvents.TRIP_ENDED;
+
+    io.to(ch).emit(terminalEvent, {
+      eventId: crypto.randomUUID(),
+      roomId: payload.roomId,
+      roomStateVersion: payload.roomStateVersion,
+      serverTimestamp: payload.serverTimestamp,
+      reason: payload.reason,
+    });
+
+    // Brief flush window so WebSocket frames deliver trip:killed / trip:ended before forced close.
+    await new Promise<void>((resolve) => setTimeout(resolve, 25));
+    io.in(ch).disconnectSockets(true);
+  };
+
   return {
     io,
     locationService,
     flareService,
+    notifyRoomPurged,
     close: () =>
       new Promise<void>((resolve, reject) => {
         socketsByParticipant.clear();

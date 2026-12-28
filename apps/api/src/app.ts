@@ -9,6 +9,7 @@ import {
 } from "./db/prisma";
 import type { PrismaClient } from "./generated/prisma/client";
 import { errorHandler } from "./middleware/errorHandler";
+import type { PurgeRoomNotifier } from "./modules/trip-room/purgeRoom";
 import { createTripRoomRouter } from "./modules/trip-room/tripRoomRoutes";
 
 export interface CreateAppOptions {
@@ -16,6 +17,7 @@ export interface CreateAppOptions {
   checkReadiness?: () => Promise<DatabaseReadinessResult>;
   config?: AppConfig;
   getPrisma?: () => PrismaClient;
+  getPurgeNotifier?: () => PurgeRoomNotifier | null;
 }
 
 export function normalizeOrigin(origin: string): string {
@@ -77,6 +79,7 @@ export function createApp(options: CreateAppOptions): express.Express {
       createTripRoomRouter({
         config: options.config,
         getPrisma: options.getPrisma ?? getPrismaClient,
+        getPurgeNotifier: options.getPurgeNotifier,
       })
     );
   }

@@ -1,6 +1,7 @@
 import {
   CreateTripBodySchema,
   CreateTripResponseSchema,
+  EndTripBodySchema,
   ErrorCodeSchema,
   ErrorEnvelopeSchema,
   JoinTripBodySchema,
@@ -10,7 +11,7 @@ import {
   TripSnapshotSchema,
   type TripSnapshot,
 } from "@rastalive/contracts";
-import type { z } from "zod";
+import { z } from "zod";
 
 export type ApiErrorCode = z.infer<typeof ErrorCodeSchema> | "NETWORK_ERROR";
 
@@ -127,6 +128,37 @@ export function mapErrorToUiState(code: ApiErrorCode | string): UiErrorState {
   }
 }
 
+export type TerminalReason = "KILLED" | "COMPLETED" | "EXPIRED";
+
+export function mapTerminalReasonToUiState(reason: TerminalReason): UiErrorState {
+  switch (reason) {
+    case "KILLED":
+      return {
+        title: "Room Killed — Location Data Erased",
+        description:
+          "The organiser killed this room. All live locations, Road Flares, and invite links were immediately erased from the active database and everyone was disconnected.",
+        clearSession: true,
+        recoverable: false,
+      };
+    case "COMPLETED":
+      return {
+        title: "Trip Completed",
+        description:
+          "The organiser marked this trip complete. Active live locations and invite links have been cleared.",
+        clearSession: true,
+        recoverable: false,
+      };
+    case "EXPIRED":
+      return {
+        title: "Trip Expired",
+        description:
+          "This temporary trip room reached its expiry time and all active live location data has been cleared.",
+        clearSession: true,
+        recoverable: false,
+      };
+  }
+}
+
 export function getApiBaseUrl(): string {
   return (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000")
     .trim()
@@ -231,5 +263,28 @@ export async function getTripState(
       headers: { Authorization: `Bearer ${sessionToken}` },
     },
     TripSnapshotSchema
+  );
+}
+
+const EndTripResponseSchema = z.object({
+  roomId: z.string().uuid(),
+  status: z.enum(["COMPLETED", "KILLED"]),
+  endedAt: z.string().datetime(),
+});
+
+export async function endTrip(
+  roomId: string,
+  sessionToken: string,
+  action: "COMPLETE" | "KILL"
+): Promise<z.infer<typeof EndTripResponseSchema>> {
+  const body = EndTripBodySchema.parse({ action });
+  return requestJson(
+    `/api/v1/trips/${encodeURIComponent(roomId)}/end`,
+    {
+      method: "POST",
+      headers: { Authorization: `Bearer ${sessionToken}` },
+      body: JSON.stringify(body),
+    },
+    EndTripResponseSchema
   );
 }
