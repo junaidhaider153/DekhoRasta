@@ -22,6 +22,7 @@ jobs:
           --health-interval 5s --health-timeout 5s --health-retries 10
     env:
       DATABASE_URL: postgresql://rastalive:rastalive_dev@localhost:5432/rastalive
+      CORS_ORIGIN: http://localhost:3000
       PUBLIC_WEB_URL: http://localhost:3000
       SESSION_JWT_SECRET: ci-only-session-secret-not-for-production-0000
       INVITE_HMAC_SECRET: ci-only-invite-secret-not-for-production-00000
