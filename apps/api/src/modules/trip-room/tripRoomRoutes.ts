@@ -146,5 +146,40 @@ export function createTripRoomRouter(deps: TripRoomRouterDeps): Router {
     }
   );
 
+  router.put(
+    "/trips/:id/route",
+    limiters.roomAction,
+    requireParticipantSession,
+    async (req, res) => {
+      const session = getParticipantSession(res);
+      const updated = await service.setTripRoute({
+        roomId: session.roomId,
+        actorParticipantId: session.participantId,
+        actorRole: session.role,
+        rawBody: req.body,
+      });
+      res.status(200).json(updated);
+    }
+  );
+
+  router.post(
+    "/trips/:id/alerts/:alertId/ack",
+    limiters.roomAction,
+    requireParticipantSession,
+    async (req, res) => {
+      const session = getParticipantSession(res);
+      const rawAlertId = req.params["alertId"];
+      const alertId = typeof rawAlertId === "string" ? rawAlertId : "";
+      const acked = await service.acknowledgeSafetyAlert({
+        roomId: session.roomId,
+        actorParticipantId: session.participantId,
+        actorRole: session.role,
+        alertId,
+        rawBody: req.body,
+      });
+      res.status(200).json(acked);
+    }
+  );
+
   return router;
 }

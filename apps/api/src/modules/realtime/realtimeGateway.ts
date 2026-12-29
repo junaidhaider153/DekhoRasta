@@ -21,7 +21,9 @@ import {
 } from "@rastalive/contracts";
 import type { AppConfig } from "../../config";
 import type { PrismaClient, VehicleType } from "../../generated/prisma/client";
+import { logger } from "../../lib/logger";
 import { FlareService } from "../flare/flareService";
+import { GuardianAnomalyService } from "../guardian/guardianAnomalyService";
 import { GuidePinService } from "../guide-pin/guidePinService";
 import { LocationService } from "../location/locationService";
 import { verifyParticipantJwt } from "../participant/sessionJwt";
@@ -29,6 +31,7 @@ import type {
   ParticipantRemovedNotificationPayload,
   PurgeNotificationPayload,
   PurgeRoomNotifier,
+  SafetyAlertNotificationPayload,
 } from "../trip-room/purgeRoom";
 import { TripRoomService } from "../trip-room/tripRoomService";
 
@@ -58,6 +61,9 @@ export interface RealtimeGatewayHandle extends PurgeRoomNotifier {
   locationService: LocationService;
   flareService: FlareService;
   guidePinService: GuidePinService;
+  guardianAnomalyService: GuardianAnomalyService;
+  notifySafetyAlert(payload: SafetyAlertNotificationPayload): void;
+  onTripRouteUpdated(roomId: string): void;
   close(): Promise<void>;
 }
 
@@ -78,6 +84,7 @@ export function attachRealtimeGateway(
   const locationService = new LocationService({ config, getPrisma });
   const flareService = new FlareService({ config, getPrisma });
   const guidePinService = new GuidePinService({ config, getPrisma });
+  const guardianAnomalyService = new GuardianAnomalyService({ config, getPrisma });
 
   const io = new Server<
     ClientToServerEventMap,
@@ -92,6 +99,22 @@ export function attachRealtimeGateway(
     maxHttpBufferSize: MAX_HTTP_BUFFER_SIZE_BYTES,
     // connectionStateRecovery intentionally omitted/disabled (ADR-022: never replay stale GPS).
   });
+
+  const notifySafetyAlert = (payload: SafetyAlertNotificationPayload): void => {
+    io.to(roomChannel(payload.roomId)).emit(ServerToClientEvents.SAFETY_ALERT, {
+      eventId: crypto.randomUUID(),
+      roomId: payload.roomId,
+      roomStateVersion: payload.roomStateVersion,
+      serverTimestamp: payload.serverTimestamp,
+      alert: payload.alert,
+    });
+  };
+
+  const onTripRouteUpdated = (roomId: string): void => {
+    guardianAnomalyService.clearRoomOffRouteTimers(roomId);
+  };
+
+  guardianAnomalyService.setNotifier({ notifySafetyAlert });
 
   // Track active socket IDs per participant so multi-tab presence stays accurate.
   const socketsByParticipant = new Map<string, Set<string>>();
@@ -359,6 +382,25 @@ export function attachRealtimeGateway(
             serverTimestamp: result.serverTimestamp,
             location: result.location,
           });
+
+          // Evaluate SAFE_TRIP advisory anomalies asynchronously so live GPS delivery is never blocked.
+          void guardianAnomalyService
+            .evaluateAfterLocationUpdate({
+              roomId,
+              participantId,
+              location: result.location,
+              rawAccuracyM: result.rawAccuracyM,
+              heartbeatOnly: result.heartbeatOnly,
+            })
+            .catch((err: unknown) => {
+              logger.warn(
+                {
+                  event: "guardian_anomaly_eval_error",
+                  errorName: err instanceof Error ? err.name : "UnknownError",
+                },
+                "Guardian anomaly evaluation failed"
+              );
+            });
         } catch {
           socket.emit(ServerToClientEvents.ERROR, {
             code: "INTERNAL_ERROR",
@@ -383,6 +425,8 @@ export function attachRealtimeGateway(
             });
             return;
           }
+
+          guardianAnomalyService.clearParticipantMemory(participantId);
 
           socket.to(roomCh).emit(ServerToClientEvents.LOCATION_CLEARED, {
             eventId: crypto.randomUUID(),
@@ -621,6 +665,7 @@ export function attachRealtimeGateway(
 
   const notifyRoomPurged = async (payload: PurgeNotificationPayload): Promise<void> => {
     const ch = roomChannel(payload.roomId);
+    guardianAnomalyService.clearRoomMemory(payload.roomId);
     const roomSockets = await io.in(ch).fetchSockets();
     for (const sock of roomSockets) {
       locationService.clearParticipantMemory(sock.data.participantId);
@@ -656,6 +701,7 @@ export function attachRealtimeGateway(
     locationService.clearParticipantMemory(payload.participantId);
     flareService.clearParticipantMemory(payload.participantId);
     guidePinService.clearParticipantMemory(payload.participantId);
+    guardianAnomalyService.clearParticipantMemory(payload.participantId);
     socketsByParticipant.delete(payload.participantId);
 
     const viewerCount = await countOnlineViewers(payload.roomId);
@@ -700,8 +746,11 @@ export function attachRealtimeGateway(
     locationService,
     flareService,
     guidePinService,
+    guardianAnomalyService,
     notifyRoomPurged,
     notifyParticipantRemoved,
+    notifySafetyAlert,
+    onTripRouteUpdated,
     close: () =>
       new Promise<void>((resolve, reject) => {
         socketsByParticipant.clear();

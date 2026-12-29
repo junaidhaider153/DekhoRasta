@@ -1,4 +1,4 @@
-import type { ParticipantRole } from "@rastalive/contracts";
+import type { ParticipantRole, SafetyAlertDto } from "@rastalive/contracts";
 import { Prisma, type PrismaClient, type VehicleType } from "../../generated/prisma/client";
 
 export type PurgeReason = "KILLED" | "COMPLETED" | "EXPIRED";
@@ -23,9 +23,18 @@ export interface ParticipantRemovedNotificationPayload {
   serverTimestamp: string;
 }
 
+export interface SafetyAlertNotificationPayload {
+  roomId: string;
+  roomStateVersion: number;
+  serverTimestamp: string;
+  alert: SafetyAlertDto;
+}
+
 export interface PurgeRoomNotifier {
   notifyRoomPurged(payload: PurgeNotificationPayload): Promise<void>;
   notifyParticipantRemoved(payload: ParticipantRemovedNotificationPayload): Promise<void>;
+  notifySafetyAlert?(payload: SafetyAlertNotificationPayload): void;
+  onTripRouteUpdated?(roomId: string): void;
 }
 
 export interface PurgeRoomParams {

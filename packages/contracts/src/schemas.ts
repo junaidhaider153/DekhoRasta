@@ -81,6 +81,32 @@ export const LatLngSchema = z.object({
   lng: z.number().finite().min(-180).max(180),
 });
 
+/** RFC 7946 GeoJSON position [lng, lat] with strict WGS84 bounds. */
+export const GeoJsonPositionSchema = z.tuple([
+  z.number().finite().min(-180).max(180),
+  z.number().finite().min(-90).max(90),
+]);
+
+/** Validated GeoJSON LineString route corridor (capped at 500 vertices to stay within 16KB body limit). */
+export const RouteGeoJsonLineStringSchema = z.object({
+  type: z.literal("LineString"),
+  coordinates: z.array(GeoJsonPositionSchema).min(2).max(500),
+});
+
+export const SetTripRouteBodySchema = z.object({
+  routeGeojson: RouteGeoJsonLineStringSchema.nullable(),
+});
+
+export const SetTripRouteResponseSchema = z.object({
+  roomId: z.string().uuid(),
+  vertexCount: z.number().int().nonnegative(),
+  updatedAt: z.string().datetime(),
+});
+
+export const AcknowledgeSafetyAlertBodySchema = z.object({
+  action: z.enum(["ACKNOWLEDGE", "DISMISS"]).default("ACKNOWLEDGE"),
+});
+
 // --- REST Request Bodies ---
 
 export const CreateTripBodySchema = z.object({
@@ -223,6 +249,10 @@ export const SafetyAlertDtoSchema = z.object({
   createdAt: z.string().datetime(),
 });
 
+export const AcknowledgeSafetyAlertResponseSchema = z.object({
+  alert: SafetyAlertDtoSchema,
+});
+
 export const TripSnapshotSchema = z.object({
   roomId: z.string().uuid(),
   mode: TripModeSchema,
@@ -318,9 +348,15 @@ export type ParticipantDto = z.infer<typeof ParticipantDtoSchema>;
 export type ParticipantLocationDto = z.infer<typeof ParticipantLocationDtoSchema>;
 export type RoadFlareDto = z.infer<typeof RoadFlareDtoSchema>;
 export type GuideWaypointDto = z.infer<typeof GuideWaypointDtoSchema>;
+export type SafetyAlertDto = z.infer<typeof SafetyAlertDtoSchema>;
 export type InvitePurpose = z.infer<typeof InvitePurposeSchema>;
 export type InviteStatus = z.infer<typeof InviteStatusSchema>;
 export type TripInviteSummaryDto = z.infer<typeof TripInviteSummaryDtoSchema>;
 export type ListInvitesResponse = z.infer<typeof ListInvitesResponseSchema>;
 export type RevokeInviteResponse = z.infer<typeof RevokeInviteResponseSchema>;
+export type RouteGeoJsonLineString = z.infer<typeof RouteGeoJsonLineStringSchema>;
+export type SetTripRouteBody = z.infer<typeof SetTripRouteBodySchema>;
+export type SetTripRouteResponse = z.infer<typeof SetTripRouteResponseSchema>;
+export type AcknowledgeSafetyAlertBody = z.infer<typeof AcknowledgeSafetyAlertBodySchema>;
+export type AcknowledgeSafetyAlertResponse = z.infer<typeof AcknowledgeSafetyAlertResponseSchema>;
 export type RemoveParticipantResponse = z.infer<typeof RemoveParticipantResponseSchema>;

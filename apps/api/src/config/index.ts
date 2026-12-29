@@ -140,6 +140,15 @@ export const GeospatialConfigSchema = z
       weak_signal_max_sec: z.number().int().positive(),
       position_stale_after_sec: z.number().int().positive(),
     }),
+    guardian_anomalies_phase_2: z.object({
+      off_route_distance_m: z.number().positive(),
+      off_route_persist_sec: z.number().int().positive(),
+      unplanned_stop_radius_m: z.number().positive(),
+      unplanned_stop_persist_sec: z.number().int().positive(),
+      unplanned_stop_min_dest_distance_m: z.number().positive(),
+      low_battery_pct: z.number().int().min(1).max(100),
+      signal_lost_sec: z.number().int().positive(),
+    }),
     mapping: z.object({
       primary_renderer: z.string().min(1),
       fallback_renderer: z.literal("list_view"),

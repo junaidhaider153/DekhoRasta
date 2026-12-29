@@ -25,6 +25,8 @@ export type LocationUpdateResult =
   | {
       ok: true;
       location: ParticipantLocationDto;
+      rawAccuracyM: number;
+      heartbeatOnly: boolean;
       roomStateVersion: number;
       serverTimestamp: string;
     }
@@ -415,6 +417,8 @@ export class LocationService {
         return {
           ok: true,
           location: nextLocation,
+          rawAccuracyM: payload.accuracyM,
+          heartbeatOnly: Boolean(payload.heartbeatOnly),
           roomStateVersion: guard.room_version,
           serverTimestamp: nowIso,
         };

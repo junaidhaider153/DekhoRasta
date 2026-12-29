@@ -1,4 +1,6 @@
 import {
+  AcknowledgeSafetyAlertBodySchema,
+  AcknowledgeSafetyAlertResponseSchema,
   CreateInviteBodySchema,
   CreateInviteResponseSchema,
   CreateTripBodySchema,
@@ -11,6 +13,9 @@ import {
   PreviewTripResponseSchema,
   RemoveParticipantResponseSchema,
   RevokeInviteResponseSchema,
+  SafetyAlertDtoSchema,
+  SetTripRouteBodySchema,
+  SetTripRouteResponseSchema,
   TripSnapshotSchema,
   type InviteStatus,
   type ParticipantRole,
@@ -20,13 +25,14 @@ import {
 } from "@rastalive/contracts";
 import { z } from "zod";
 import type { AppConfig } from "../../config";
-import type {
-  InvitePurpose,
+import {
   Prisma,
-  PrismaClient,
-  VehicleType,
+  type InvitePurpose,
+  type PrismaClient,
+  type VehicleType,
 } from "../../generated/prisma/client";
 import { AppError } from "../../middleware/errorHandler";
+import { formatGuardianAdvisoryMessage } from "../guardian/guardianAnomalyService";
 import {
   buildInviteUrl,
   computeInviteTokenDigest,
@@ -76,23 +82,6 @@ export function deriveRoleFromInvitePurpose(
   return requestedRole === "VIEWER" ? "VIEWER" : "TRAVELER";
 }
 
-function formatAdvisoryMessage(alertType: string): string {
-  switch (alertType) {
-    case "OFF_ROUTE":
-      return "Possible off-route anomaly — check in with traveler.";
-    case "UNPLANNED_STOP":
-      return "Possible unplanned stop — check in with traveler.";
-    case "LOW_BATTERY":
-      return "Low battery reported — check in with traveler.";
-    case "SIGNAL_LOST":
-      return "Signal lost — check in with traveler.";
-    case "MANUAL_EMERGENCY":
-      return "Emergency alert triggered by traveler.";
-    default:
-      return "Possible anomaly — check in with traveler.";
-  }
-}
-
 export class TripRoomService {
   private readonly getPrisma: () => PrismaClient;
   private readonly config: AppConfig;
@@ -128,7 +117,7 @@ export class TripRoomService {
           orderBy: { createdAt: "asc" },
         },
         safetyAlerts: {
-          where: { status: "OPEN" },
+          where: { status: { in: ["OPEN", "ACKNOWLEDGED"] } },
           orderBy: { createdAt: "desc" },
         },
       },
@@ -219,7 +208,7 @@ export class TripRoomService {
         participantId: a.participantId,
         alertType: a.alertType,
         status: a.status,
-        advisoryMessage: formatAdvisoryMessage(a.alertType),
+        advisoryMessage: formatGuardianAdvisoryMessage(a.alertType),
         createdAt: a.createdAt.toISOString(),
       })),
       expiresAt: room.expiresAt.toISOString(),
@@ -1400,6 +1389,226 @@ export class TripRoomService {
       inviteId: txResult.inviteId,
       revokedAt: txResult.revokedAt,
       removedParticipantIds: txResult.affected.map((m) => m.id),
+    });
+  }
+
+  /**
+   * Sets or clears the planned GeoJSON LineString corridor for a SAFE_TRIP room (CREATOR only).
+   * Used by GuardianAnomalyService for PostGIS ST_Distance OFF_ROUTE evaluation.
+   */
+  public async setTripRoute(params: {
+    roomId: string;
+    actorParticipantId: string;
+    actorRole: ParticipantRole;
+    rawBody: unknown;
+  }): Promise<z.infer<typeof SetTripRouteResponseSchema>> {
+    if (params.actorRole !== "CREATOR") {
+      throw new AppError(
+        403,
+        "FORBIDDEN",
+        "Only the trip creator can set or clear the planned route."
+      );
+    }
+
+    const body = SetTripRouteBodySchema.parse(params.rawBody);
+    const prisma = this.getPrisma();
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const vertexCount = body.routeGeojson ? body.routeGeojson.coordinates.length : 0;
+
+    await prisma.$transaction(
+      async (tx) => {
+        const lockedRooms = await tx.$queryRaw<
+          Array<{
+            id: string;
+            mode: TripMode;
+            status: TripRoomStatus;
+            version: number;
+            expires_at: Date;
+          }>
+        >`
+          SELECT id, mode::text AS mode, status::text AS status, version, expires_at
+          FROM trip_rooms
+          WHERE id = ${params.roomId}::uuid
+          FOR UPDATE
+        `;
+
+        const room = lockedRooms[0];
+        if (!room) {
+          throw new AppError(404, "TRIP_NOT_FOUND", "Trip room not found.");
+        }
+        if (isRoomEnded(room.status, room.expires_at, now)) {
+          throw new AppError(410, "TRIP_ENDED", "This trip room has ended or expired.");
+        }
+        if (room.mode !== "SAFE_TRIP") {
+          throw new AppError(
+            403,
+            "FORBIDDEN",
+            "Planned route corridors are only supported in SAFE_TRIP rooms."
+          );
+        }
+
+        await tx.tripRoom.update({
+          where: { id: params.roomId },
+          data: {
+            routeGeojson: body.routeGeojson
+              ? (body.routeGeojson as unknown as Prisma.InputJsonValue)
+              : Prisma.DbNull,
+            version: room.version + 1,
+          },
+        });
+
+        await tx.roomAuditEvent.create({
+          data: {
+            roomId: params.roomId,
+            actorId: params.actorParticipantId,
+            action: body.routeGeojson ? "ROUTE_UPDATED" : "ROUTE_CLEARED",
+            // Never log raw coordinates — record vertex count only.
+            metadataRedacted: { vertexCount },
+          },
+        });
+      },
+      { timeout: 15_000 }
+    );
+
+    this.getPurgeNotifier()?.onTripRouteUpdated?.(params.roomId);
+
+    return SetTripRouteResponseSchema.parse({
+      roomId: params.roomId,
+      vertexCount,
+      updatedAt: nowIso,
+    });
+  }
+
+  /**
+   * Acknowledges or dismisses an advisory safety alert on a SAFE_TRIP room (GUARDIAN or CREATOR).
+   */
+  public async acknowledgeSafetyAlert(params: {
+    roomId: string;
+    actorParticipantId: string;
+    actorRole: ParticipantRole;
+    alertId: string;
+    rawBody: unknown;
+  }): Promise<z.infer<typeof AcknowledgeSafetyAlertResponseSchema>> {
+    if (params.actorRole !== "GUARDIAN" && params.actorRole !== "CREATOR") {
+      throw new AppError(
+        403,
+        "FORBIDDEN",
+        "Only a guardian or the trip creator can acknowledge safety alerts."
+      );
+    }
+
+    const parsedAlertId = z.string().uuid().safeParse(params.alertId);
+    if (!parsedAlertId.success) {
+      throw new AppError(400, "VALIDATION_ERROR", "Invalid safety alert ID.");
+    }
+    const targetAlertId = parsedAlertId.data;
+    const body = AcknowledgeSafetyAlertBodySchema.parse(params.rawBody ?? {});
+
+    const prisma = this.getPrisma();
+    const now = new Date();
+    const nowIso = now.toISOString();
+
+    const txResult = await prisma.$transaction(
+      async (tx) => {
+        const lockedRooms = await tx.$queryRaw<
+          Array<{
+            id: string;
+            mode: TripMode;
+            status: TripRoomStatus;
+            version: number;
+            expires_at: Date;
+          }>
+        >`
+          SELECT id, mode::text AS mode, status::text AS status, version, expires_at
+          FROM trip_rooms
+          WHERE id = ${params.roomId}::uuid
+          FOR SHARE
+        `;
+
+        const room = lockedRooms[0];
+        if (!room) {
+          throw new AppError(404, "TRIP_NOT_FOUND", "Trip room not found.");
+        }
+        if (isRoomEnded(room.status, room.expires_at, now)) {
+          throw new AppError(410, "TRIP_ENDED", "This trip room has ended or expired.");
+        }
+
+        const lockedAlerts = await tx.$queryRaw<
+          Array<{
+            id: string;
+            room_id: string;
+            participant_id: string;
+            alert_type: string;
+            status: string;
+            created_at: Date;
+            acknowledged_at: Date | null;
+            resolved_at: Date | null;
+          }>
+        >`
+          SELECT id, room_id, participant_id, alert_type::text AS alert_type, status::text AS status,
+                 created_at, acknowledged_at, resolved_at
+          FROM safety_alerts
+          WHERE id = ${targetAlertId}::uuid
+            AND room_id = ${params.roomId}::uuid
+          FOR UPDATE
+        `;
+
+        const existing = lockedAlerts[0];
+        // Object-level isolation: foreign or missing alertId returns 403 without leaking existence.
+        if (!existing) {
+          throw new AppError(403, "FORBIDDEN", "Safety alert does not belong to this room.");
+        }
+
+        const nextStatus = body.action === "DISMISS" ? "DISMISSED" : "ACKNOWLEDGED";
+        const updated = await tx.safetyAlert.update({
+          where: { id: existing.id },
+          data: {
+            status: nextStatus,
+            acknowledgedAt: existing.acknowledged_at ?? now,
+            resolvedAt: body.action === "DISMISS" ? now : existing.resolved_at,
+          },
+        });
+
+        const nextVersion = room.version + 1;
+        await tx.tripRoom.update({
+          where: { id: params.roomId },
+          data: { version: nextVersion },
+        });
+
+        await tx.roomAuditEvent.create({
+          data: {
+            roomId: params.roomId,
+            actorId: params.actorParticipantId,
+            action: body.action === "DISMISS" ? "ALERT_DISMISSED" : "ALERT_ACKNOWLEDGED",
+            metadataRedacted: { alertType: existing.alert_type },
+          },
+        });
+
+        const alertDto = SafetyAlertDtoSchema.parse({
+          id: updated.id,
+          roomId: updated.roomId,
+          participantId: updated.participantId,
+          alertType: updated.alertType,
+          status: updated.status,
+          advisoryMessage: formatGuardianAdvisoryMessage(updated.alertType),
+          createdAt: updated.createdAt.toISOString(),
+        });
+
+        return { alertDto, nextVersion };
+      },
+      { timeout: 15_000 }
+    );
+
+    this.getPurgeNotifier()?.notifySafetyAlert?.({
+      roomId: params.roomId,
+      roomStateVersion: txResult.nextVersion,
+      serverTimestamp: nowIso,
+      alert: txResult.alertDto,
+    });
+
+    return AcknowledgeSafetyAlertResponseSchema.parse({
+      alert: txResult.alertDto,
     });
   }
 }

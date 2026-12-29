@@ -6,6 +6,7 @@ import { createApp } from "./app";
 import { loadAppConfig } from "./config";
 import { closeDatabaseClient, getPrismaClient } from "./db/prisma";
 import { logger } from "./lib/logger";
+import { startGuardianMonitor } from "./modules/guardian/guardianAnomalyService";
 import {
   attachRealtimeGateway,
   type RealtimeGatewayHandle,
@@ -35,6 +36,9 @@ const sweeper = startRoomSweeper({
   config,
   notifier: realtime,
 });
+const guardianMonitor = startGuardianMonitor({
+  service: realtime.guardianAnomalyService,
+});
 
 server.listen(port, "0.0.0.0", () => {
   logger.info({ event: "server_started", port }, "DekhoRasta API listening");
@@ -46,6 +50,7 @@ function shutdown(signal: string): void {
   shuttingDown = true;
   logger.info({ event: "server_shutdown", signal }, "Shutting down DekhoRasta API");
   sweeper.stop();
+  guardianMonitor.stop();
   const forceTimer = setTimeout(() => process.exit(0), 5_000);
   forceTimer.unref();
 
