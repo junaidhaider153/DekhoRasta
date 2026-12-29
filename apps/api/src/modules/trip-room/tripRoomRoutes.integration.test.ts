@@ -126,7 +126,7 @@ describe("Trip room REST lifecycle, auth, isolation & FOR UPDATE capacity (T1.2)
     expect(roomA.inviteUrl).toContain("/join#t=");
 
     // Verify DB stores ONLY HMAC-SHA256 digest (never plaintext token)
-    const rawTokenA = extractTokenFromInviteUrl(roomA.inviteUrl);
+    const rawTokenA = extractTokenFromInviteUrl(roomA.inviteUrl!);
     const dbInvite = await prisma.tripInvite.findFirstOrThrow({
       where: { roomId: roomA.roomId },
     });
@@ -275,7 +275,7 @@ describe("Trip room REST lifecycle, auth, isolation & FOR UPDATE capacity (T1.2)
     expect(createRes.status).toBe(201);
     const created = CreateTripResponseSchema.parse(await createRes.json());
     createdRoomIds.push(created.roomId);
-    const rawToken = extractTokenFromInviteUrl(created.inviteUrl);
+    const rawToken = extractTokenFromInviteUrl(created.inviteUrl!);
 
     const attempts = Array.from({ length: 5 }, (_, idx) =>
       fetch(`${api.baseUrl}/api/v1/trips/join`, {
@@ -335,7 +335,7 @@ describe("Trip room REST lifecycle, auth, isolation & FOR UPDATE capacity (T1.2)
     });
     const created = CreateTripResponseSchema.parse(await createRes.json());
     createdRoomIds.push(created.roomId);
-    const initialToken = extractTokenFromInviteUrl(created.inviteUrl);
+    const initialToken = extractTokenFromInviteUrl(created.inviteUrl!);
 
     // Revoke initial invite
     await prisma.tripInvite.updateMany({

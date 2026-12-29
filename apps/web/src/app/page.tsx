@@ -176,16 +176,18 @@ export default function HomePage() {
         sessionToken: response.sessionToken,
         role: "CREATOR",
         title: response.snapshot.title,
-        inviteUrl: response.inviteUrl,
+        inviteUrl: response.inviteUrl ?? undefined,
         shortCode: response.shortCode,
         lastSequence: 0,
         expiresAt: response.snapshot.expiresAt,
       });
 
-      saveCreatorInviteCache(response.roomId, {
-        inviteUrl: response.inviteUrl,
-        shortCode: response.shortCode,
-      });
+      if (response.inviteUrl) {
+        saveCreatorInviteCache(response.roomId, {
+          inviteUrl: response.inviteUrl,
+          shortCode: response.shortCode,
+        });
+      }
 
       router.push(`/trip/${response.roomId}`);
     } catch (err) {

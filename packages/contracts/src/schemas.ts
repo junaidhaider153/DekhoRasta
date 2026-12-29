@@ -136,11 +136,18 @@ export const JoinTripBodySchema = z
   })
   .refine(hasOneCredential, oneCredentialMessage);
 
+export const InvitePurposeSchema = z.enum([
+  "GENERAL_JOIN",
+  "GUIDE_JOIN",
+  "SAFE_TRIP_GUARDIAN",
+]);
+export const InviteStatusSchema = z.enum(["ACTIVE", "REVOKED", "EXPIRED", "CONSUMED"]);
+
 export const CreateInviteBodySchema = z.object({
-  purpose: z.enum(["GENERAL_JOIN", "GUIDE_JOIN", "SAFE_TRIP_GUARDIAN"]),
-  label: z.string().trim().max(40).optional(),
+  purpose: InvitePurposeSchema,
+  label: z.string().trim().min(1).max(40).optional(),
   useLimit: z.number().int().min(1).max(50).optional(),
-  /** true = revoke earlier invites of this purpose and issue a new short code. */
+  /** true = revoke earlier invites of this purpose and issue a new short code (CONVOY/GUIDE_ME only). */
   rotate: z.boolean().default(false),
 });
 
@@ -239,12 +246,51 @@ export const TripSnapshotSchema = z.object({
   serverTime: z.string().datetime(),
 });
 
+export const TripInviteParticipantSummarySchema = z.object({
+  id: z.string().uuid(),
+  displayName: z.string(),
+  role: ParticipantRoleSchema,
+  status: z.enum(["JOINED", "LEFT", "REMOVED"]),
+  isOnline: z.boolean(),
+  lastSeenAt: z.string().datetime(),
+});
+
+/**
+ * Redacted invite metadata for GET /api/v1/trips/:id/invitations.
+ * Intentionally omits tokenDigest and plaintext invite tokens (ADR-007).
+ */
+export const TripInviteSummaryDtoSchema = z.object({
+  id: z.string().uuid(),
+  roomId: z.string().uuid(),
+  purpose: InvitePurposeSchema,
+  label: z.string().max(40).nullable(),
+  status: InviteStatusSchema,
+  useLimit: z.number().int().positive().nullable(),
+  useCount: z.number().int().nonnegative(),
+  createdAt: z.string().datetime(),
+  expiresAt: z.string().datetime(),
+  revokedAt: z.string().datetime().nullable(),
+  joinedParticipants: z.array(TripInviteParticipantSummarySchema),
+});
+
+export const ListInvitesResponseSchema = z.object({
+  roomId: z.string().uuid(),
+  invitations: z.array(TripInviteSummaryDtoSchema),
+});
+
+export const RevokeInviteResponseSchema = z.object({
+  inviteId: z.string().uuid(),
+  revokedAt: z.string().datetime(),
+  removedParticipantIds: z.array(z.string().uuid()),
+});
+
 export const CreateTripResponseSchema = z.object({
   roomId: z.string().uuid(),
   participantId: z.string().uuid(),
   sessionToken: z.string().min(1),
   shortCode: z.string().length(6).nullable(),
-  inviteUrl: z.string().url(),
+  /** Non-null general join URL for CONVOY/GUIDE_ME; strictly null for SAFE_TRIP (per-guardian links issued via POST /invitations). */
+  inviteUrl: z.string().url().nullable(),
   snapshot: TripSnapshotSchema,
 });
 
@@ -272,4 +318,9 @@ export type ParticipantDto = z.infer<typeof ParticipantDtoSchema>;
 export type ParticipantLocationDto = z.infer<typeof ParticipantLocationDtoSchema>;
 export type RoadFlareDto = z.infer<typeof RoadFlareDtoSchema>;
 export type GuideWaypointDto = z.infer<typeof GuideWaypointDtoSchema>;
+export type InvitePurpose = z.infer<typeof InvitePurposeSchema>;
+export type InviteStatus = z.infer<typeof InviteStatusSchema>;
+export type TripInviteSummaryDto = z.infer<typeof TripInviteSummaryDtoSchema>;
+export type ListInvitesResponse = z.infer<typeof ListInvitesResponseSchema>;
+export type RevokeInviteResponse = z.infer<typeof RevokeInviteResponseSchema>;
 export type RemoveParticipantResponse = z.infer<typeof RemoveParticipantResponseSchema>;

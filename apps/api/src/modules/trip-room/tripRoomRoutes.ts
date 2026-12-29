@@ -98,6 +98,20 @@ export function createTripRoomRouter(deps: TripRoomRouterDeps): Router {
     }
   );
 
+  router.get(
+    "/trips/:id/invitations",
+    limiters.roomAction,
+    requireParticipantSession,
+    async (_req, res) => {
+      const session = getParticipantSession(res);
+      const list = await service.listInvitations({
+        roomId: session.roomId,
+        actorRole: session.role,
+      });
+      res.status(200).json(list);
+    }
+  );
+
   router.post(
     "/trips/:id/invitations",
     limiters.roomAction,
@@ -111,6 +125,24 @@ export function createTripRoomRouter(deps: TripRoomRouterDeps): Router {
         rawBody: req.body,
       });
       res.status(201).json(invite);
+    }
+  );
+
+  router.delete(
+    "/trips/:id/invitations/:inviteId",
+    limiters.roomAction,
+    requireParticipantSession,
+    async (req, res) => {
+      const session = getParticipantSession(res);
+      const rawInviteId = req.params["inviteId"];
+      const inviteId = typeof rawInviteId === "string" ? rawInviteId : "";
+      const revoked = await service.revokeInvitation({
+        roomId: session.roomId,
+        actorParticipantId: session.participantId,
+        actorRole: session.role,
+        inviteId,
+      });
+      res.status(200).json(revoked);
     }
   );
 

@@ -1,4 +1,10 @@
 import crypto from "node:crypto";
+import {
+  CreateInviteBodySchema,
+  CreateTripResponseSchema,
+  ListInvitesResponseSchema,
+  RevokeInviteResponseSchema,
+} from "@rastalive/contracts";
 import { SignJWT } from "jose";
 import { describe, expect, it } from "vitest";
 import {
@@ -183,5 +189,68 @@ describe("Invite tokens, HMAC-SHA256 digests, unambiguous short codes & role der
     expect(deriveRoleFromInvitePurpose("SAFE_TRIP_GUARDIAN", "TRAVELER")).toBe("GUARDIAN");
     expect(deriveRoleFromInvitePurpose("GENERAL_JOIN", "VIEWER")).toBe("VIEWER");
     expect(deriveRoleFromInvitePurpose("GENERAL_JOIN", "TRAVELER")).toBe("TRAVELER");
+  });
+
+  it("validates T2.3 invitation list, revoke, and guardian label contract schemas without leaking digests", () => {
+    // Label trims cleanly and rejects whitespace-only or >40 char labels.
+    expect(
+      CreateInviteBodySchema.parse({
+        purpose: "SAFE_TRIP_GUARDIAN",
+        label: "  Abbu  ",
+      }).label
+    ).toBe("Abbu");
+    expect(
+      CreateInviteBodySchema.safeParse({
+        purpose: "SAFE_TRIP_GUARDIAN",
+        label: "   ",
+      }).success
+    ).toBe(false);
+    expect(
+      CreateInviteBodySchema.safeParse({
+        purpose: "SAFE_TRIP_GUARDIAN",
+        label: "A".repeat(41),
+      }).success
+    ).toBe(false);
+
+    // ListInvitesResponseSchema strips any unexpected secret fields (tokenDigest / rawToken).
+    const nowIso = new Date().toISOString();
+    const roomId = crypto.randomUUID();
+    const inviteId = crypto.randomUUID();
+    const parsedList = ListInvitesResponseSchema.parse({
+      roomId,
+      invitations: [
+        {
+          id: inviteId,
+          roomId,
+          purpose: "SAFE_TRIP_GUARDIAN",
+          label: "Guardian A",
+          status: "ACTIVE",
+          useLimit: 1,
+          useCount: 0,
+          createdAt: nowIso,
+          expiresAt: nowIso,
+          revokedAt: null,
+          joinedParticipants: [],
+          tokenDigest: "SHOULD_BE_STRIPPED",
+          rawToken: "SHOULD_BE_STRIPPED",
+        },
+      ],
+    });
+    const serialized = JSON.stringify(parsedList);
+    expect(serialized).not.toContain("SHOULD_BE_STRIPPED");
+    expect(serialized).not.toContain("tokenDigest");
+
+    // RevokeInviteResponseSchema validates cleanly.
+    const parsedRevoke = RevokeInviteResponseSchema.parse({
+      inviteId,
+      revokedAt: nowIso,
+      removedParticipantIds: [crypto.randomUUID()],
+    });
+    expect(parsedRevoke.removedParticipantIds).toHaveLength(1);
+
+    // CreateTripResponseSchema allows inviteUrl: null for SAFE_TRIP.
+    expect(
+      CreateTripResponseSchema.shape.inviteUrl.safeParse(null).success
+    ).toBe(true);
   });
 });

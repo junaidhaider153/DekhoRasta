@@ -268,7 +268,7 @@ describe("Leave, Remove participant, and Invite Rotation (T1.7)", () => {
     const room = await createRoom(rig.baseUrl, "Rotation Convoy");
     createdRoomIds.push(room.roomId);
     const oldShortCode = room.shortCode!;
-    const oldInviteToken = extractToken(room.inviteUrl);
+    const oldInviteToken = extractToken(room.inviteUrl!);
 
     const member = await joinRoom(rig.baseUrl, oldShortCode, "Unwanted Member");
     const creatorSocket = await rig.connectAndHydrate(room.sessionToken, room.roomId);

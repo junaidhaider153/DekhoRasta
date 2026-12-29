@@ -214,7 +214,7 @@ describe("GUIDE_ME mode & durable Guide Pins end-to-end (T1.11)", () => {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        inviteToken: extractInviteTokenFromUrl(created.inviteUrl),
+        inviteToken: extractInviteTokenFromUrl(created.inviteUrl!),
         displayName: "Passenger Car",
         requestedRole: "TRAVELER",
       }),
@@ -397,7 +397,7 @@ describe("GUIDE_ME mode & durable Guide Pins end-to-end (T1.11)", () => {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        inviteToken: extractInviteTokenFromUrl(roomA.inviteUrl),
+        inviteToken: extractInviteTokenFromUrl(roomA.inviteUrl!),
         displayName: "Traveler A",
         requestedRole: "TRAVELER",
       }),

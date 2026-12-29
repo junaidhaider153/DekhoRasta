@@ -6,10 +6,13 @@ import {
   EndTripBodySchema,
   JoinTripBodySchema,
   JoinTripResponseSchema,
+  ListInvitesResponseSchema,
   PreviewTripBodySchema,
   PreviewTripResponseSchema,
   RemoveParticipantResponseSchema,
+  RevokeInviteResponseSchema,
   TripSnapshotSchema,
+  type InviteStatus,
   type ParticipantRole,
   type TripMode,
   type TripRoomStatus,
@@ -261,14 +264,15 @@ export class TripRoomService {
       throw new AppError(429, "RATE_LIMITED", "Maximum active trip room capacity reached.");
     }
 
+    const isSafeTrip = body.mode === "SAFE_TRIP";
     const allowShortCode =
-      body.mode !== "SAFE_TRIP" && roomPolicy.short_code_allowed_modes.includes(body.mode);
+      !isSafeTrip && roomPolicy.short_code_allowed_modes.includes(body.mode);
     const expiresAt = new Date(now.getTime() + body.ttlHours * 60 * 60 * 1000);
-    const rawInviteToken = generateInviteToken(roomPolicy.invite_token_bytes);
-    const tokenDigest = computeInviteTokenDigest(
-      rawInviteToken,
-      this.config.env.inviteHmacSecret
-    );
+    // SAFE_TRIP uses ONLY individual per-guardian invites issued via POST /invitations (ADR-007).
+    const rawInviteToken = isSafeTrip ? null : generateInviteToken(roomPolicy.invite_token_bytes);
+    const tokenDigest = rawInviteToken
+      ? computeInviteTokenDigest(rawInviteToken, this.config.env.inviteHmacSecret)
+      : null;
 
     let lastCollisionErr: unknown = null;
     for (let attempt = 0; attempt < SHORT_CODE_MAX_RETRIES; attempt += 1) {
@@ -310,15 +314,17 @@ export class TripRoomService {
             data: { creatorParticipantId: creator.id },
           });
 
-          await tx.tripInvite.create({
-            data: {
-              roomId: room.id,
-              purpose: "GENERAL_JOIN",
-              tokenDigest,
-              issuedById: creator.id,
-              expiresAt,
-            },
-          });
+          if (tokenDigest !== null) {
+            await tx.tripInvite.create({
+              data: {
+                roomId: room.id,
+                purpose: "GENERAL_JOIN",
+                tokenDigest,
+                issuedById: creator.id,
+                expiresAt,
+              },
+            });
+          }
 
           await tx.roomAuditEvent.create({
             data: {
@@ -344,7 +350,9 @@ export class TripRoomService {
           this.config.env.sessionJwtSecret
         );
 
-        const inviteUrl = buildInviteUrl(this.config.env.publicWebUrl, rawInviteToken);
+        const inviteUrl = rawInviteToken
+          ? buildInviteUrl(this.config.env.publicWebUrl, rawInviteToken)
+          : null;
 
         return CreateTripResponseSchema.parse({
           roomId: created.room.id,
@@ -850,9 +858,10 @@ export class TripRoomService {
             role: ParticipantRole;
             vehicle_type: VehicleType;
             status: string;
+            invite_id: string | null;
           }>
         >`
-          SELECT id, display_name, role::text AS role, vehicle_type::text AS vehicle_type, status::text AS status
+          SELECT id, display_name, role::text AS role, vehicle_type::text AS vehicle_type, status::text AS status, invite_id
           FROM trip_participants
           WHERE id = ${targetPid}::uuid
             AND room_id = ${params.roomId}::uuid
@@ -899,8 +908,20 @@ export class TripRoomService {
 
         let rotatedInvite: z.infer<typeof CreateInviteResponseSchema> | null = null;
 
-        // Anti-stalking invariant (ADR-015): removing a member rotates general invite + short code.
-        if (action === "REMOVED" && room.mode !== "SAFE_TRIP") {
+        if (action === "REMOVED" && room.mode === "SAFE_TRIP") {
+          // SAFE_TRIP isolation: revoke ONLY this removed guardian's own invite (never touch other guardians).
+          if (target.invite_id) {
+            await tx.tripInvite.updateMany({
+              where: {
+                id: target.invite_id,
+                roomId: params.roomId,
+                revokedAt: null,
+              },
+              data: { revokedAt: now },
+            });
+          }
+        } else if (action === "REMOVED" && room.mode !== "SAFE_TRIP") {
+          // Anti-stalking invariant (ADR-015): removing a CONVOY/GUIDE_ME member rotates general invite + short code.
           await tx.tripInvite.updateMany({
             where: {
               roomId: params.roomId,
@@ -1032,11 +1053,36 @@ export class TripRoomService {
             "Guardian invites are only supported in SAFE_TRIP rooms."
           );
         }
+        if (room.mode === "SAFE_TRIP" && body.purpose !== "SAFE_TRIP_GUARDIAN") {
+          throw new AppError(
+            400,
+            "VALIDATION_ERROR",
+            "SAFE_TRIP rooms only support individual SAFE_TRIP_GUARDIAN invitations."
+          );
+        }
         if (body.purpose === "GUIDE_JOIN" && room.mode !== "GUIDE_ME") {
           throw new AppError(
             400,
             "VALIDATION_ERROR",
             "Guide invites are only supported in GUIDE_ME rooms."
+          );
+        }
+        if (body.purpose === "SAFE_TRIP_GUARDIAN" && body.rotate) {
+          throw new AppError(
+            400,
+            "VALIDATION_ERROR",
+            "Guardian links are individually managed; use DELETE /invitations/:inviteId to revoke one guardian without affecting others."
+          );
+        }
+        if (
+          body.purpose === "SAFE_TRIP_GUARDIAN" &&
+          body.useLimit !== undefined &&
+          body.useLimit !== 1
+        ) {
+          throw new AppError(
+            400,
+            "VALIDATION_ERROR",
+            "SAFE_TRIP guardian invite links are strictly single-use (useLimit = 1)."
           );
         }
 
@@ -1057,6 +1103,10 @@ export class TripRoomService {
           this.config.env.inviteHmacSecret
         );
 
+        // Enforce single-use (useLimit = 1) on SAFE_TRIP_GUARDIAN links so one link cannot admit multiple strangers.
+        const effectiveUseLimit =
+          body.purpose === "SAFE_TRIP_GUARDIAN" ? 1 : (body.useLimit ?? null);
+
         const invite = await tx.tripInvite.create({
           data: {
             roomId: params.roomId,
@@ -1064,7 +1114,7 @@ export class TripRoomService {
             label: body.label ?? null,
             tokenDigest,
             issuedById: params.actorParticipantId,
-            useLimit: body.useLimit ?? null,
+            useLimit: effectiveUseLimit,
             expiresAt: room.expires_at,
           },
         });
@@ -1103,5 +1153,253 @@ export class TripRoomService {
       },
       { timeout: 15_000 }
     );
+  }
+
+  /**
+   * Lists safe invitation metadata for a trip room (CREATOR only; omits tokenDigest & raw tokens).
+   */
+  public async listInvitations(params: {
+    roomId: string;
+    actorRole: ParticipantRole;
+  }): Promise<z.infer<typeof ListInvitesResponseSchema>> {
+    if (params.actorRole !== "CREATOR") {
+      throw new AppError(
+        403,
+        "FORBIDDEN",
+        "Only the trip creator can list room invitations."
+      );
+    }
+
+    const prisma = this.getPrisma();
+    const now = new Date();
+    const invites = await prisma.tripInvite.findMany({
+      where: { roomId: params.roomId },
+      orderBy: { createdAt: "asc" },
+      select: {
+        id: true,
+        roomId: true,
+        purpose: true,
+        label: true,
+        useLimit: true,
+        useCount: true,
+        createdAt: true,
+        expiresAt: true,
+        revokedAt: true,
+        joiners: {
+          orderBy: { joinedAt: "asc" },
+          select: {
+            id: true,
+            displayName: true,
+            role: true,
+            status: true,
+            isOnline: true,
+            lastSeenAt: true,
+          },
+        },
+      },
+    });
+
+    return ListInvitesResponseSchema.parse({
+      roomId: params.roomId,
+      invitations: invites.map((inv) => {
+        let status: InviteStatus = "ACTIVE";
+        if (inv.revokedAt !== null) {
+          status = "REVOKED";
+        } else if (inv.expiresAt.getTime() <= now.getTime()) {
+          status = "EXPIRED";
+        } else if (inv.useLimit !== null && inv.useCount >= inv.useLimit) {
+          status = "CONSUMED";
+        }
+
+        return {
+          id: inv.id,
+          roomId: inv.roomId,
+          purpose: inv.purpose,
+          label: inv.label,
+          status,
+          useLimit: inv.useLimit,
+          useCount: inv.useCount,
+          createdAt: inv.createdAt.toISOString(),
+          expiresAt: inv.expiresAt.toISOString(),
+          revokedAt: inv.revokedAt ? inv.revokedAt.toISOString() : null,
+          joinedParticipants: inv.joiners.map((p) => ({
+            id: p.id,
+            displayName: p.displayName,
+            role: p.role,
+            status: p.status,
+            isOnline: p.isOnline,
+            lastSeenAt: p.lastSeenAt.toISOString(),
+          })),
+        };
+      }),
+    });
+  }
+
+  /**
+   * Individually revokes one invitation and disconnects ONLY the participant(s) who joined via
+   * that specific invite_id (never disturbing other guardians or other active invites).
+   */
+  public async revokeInvitation(params: {
+    roomId: string;
+    actorParticipantId: string;
+    actorRole: ParticipantRole;
+    inviteId: string;
+  }): Promise<z.infer<typeof RevokeInviteResponseSchema>> {
+    if (params.actorRole !== "CREATOR") {
+      throw new AppError(
+        403,
+        "FORBIDDEN",
+        "Only the trip creator can revoke room invitations."
+      );
+    }
+
+    const parsedInviteId = z.string().uuid().safeParse(params.inviteId);
+    if (!parsedInviteId.success) {
+      throw new AppError(400, "VALIDATION_ERROR", "Invalid invitation ID.");
+    }
+    const targetInviteId = parsedInviteId.data;
+
+    const prisma = this.getPrisma();
+    const now = new Date();
+    const nowIso = now.toISOString();
+
+    const txResult = await prisma.$transaction(
+      async (tx) => {
+        const lockedRooms = await tx.$queryRaw<
+          Array<{
+            id: string;
+            mode: TripMode;
+            status: TripRoomStatus;
+            version: number;
+            expires_at: Date;
+          }>
+        >`
+          SELECT id, mode::text AS mode, status::text AS status, version, expires_at
+          FROM trip_rooms
+          WHERE id = ${params.roomId}::uuid
+          FOR UPDATE
+        `;
+
+        const room = lockedRooms[0];
+        if (!room) {
+          throw new AppError(404, "TRIP_NOT_FOUND", "Trip room not found.");
+        }
+        if (isRoomEnded(room.status, room.expires_at, now)) {
+          throw new AppError(410, "TRIP_ENDED", "This trip room has ended or expired.");
+        }
+
+        const lockedInvites = await tx.$queryRaw<
+          Array<{
+            id: string;
+            purpose: InvitePurpose;
+            revoked_at: Date | null;
+          }>
+        >`
+          SELECT id, purpose::text AS purpose, revoked_at
+          FROM trip_invites
+          WHERE id = ${targetInviteId}::uuid
+            AND room_id = ${params.roomId}::uuid
+          FOR UPDATE
+        `;
+
+        const invite = lockedInvites[0];
+        // Object-level isolation: missing or foreign-room inviteId returns 403 without leaking existence.
+        if (!invite) {
+          throw new AppError(403, "FORBIDDEN", "Invitation does not belong to this room.");
+        }
+
+        const effectiveRevokedAt = invite.revoked_at ?? now;
+        if (invite.revoked_at === null) {
+          await tx.tripInvite.update({
+            where: { id: invite.id },
+            data: { revokedAt: now },
+          });
+        }
+
+        // Remove ONLY active non-creator participants who joined via this specific invite_id.
+        const affected = await tx.$queryRaw<
+          Array<{
+            id: string;
+            display_name: string;
+            role: ParticipantRole;
+            vehicle_type: VehicleType;
+          }>
+        >`
+          SELECT id, display_name, role::text AS role, vehicle_type::text AS vehicle_type
+          FROM trip_participants
+          WHERE room_id = ${params.roomId}::uuid
+            AND invite_id = ${invite.id}::uuid
+            AND status = 'JOINED'
+            AND role <> 'CREATOR'
+          FOR UPDATE
+        `;
+
+        for (const member of affected) {
+          await tx.tripParticipant.update({
+            where: { id: member.id },
+            data: {
+              status: "REMOVED",
+              isOnline: false,
+              leftAt: now,
+              lastSeenAt: now,
+            },
+          });
+
+          await tx.$executeRaw`
+            DELETE FROM live_locations
+            WHERE participant_id = ${member.id}::uuid
+              AND room_id = ${params.roomId}::uuid
+          `;
+        }
+
+        const nextVersion = room.version + 1;
+        await tx.tripRoom.update({
+          where: { id: params.roomId },
+          data: { version: nextVersion },
+        });
+
+        await tx.roomAuditEvent.create({
+          data: {
+            roomId: params.roomId,
+            actorId: params.actorParticipantId,
+            action: "INVITE_REVOKED",
+            metadataRedacted: {
+              purpose: invite.purpose,
+              removedCount: affected.length,
+            },
+          },
+        });
+
+        return {
+          inviteId: invite.id,
+          revokedAt: effectiveRevokedAt.toISOString(),
+          nextVersion,
+          affected,
+        };
+      },
+      { timeout: 15_000 }
+    );
+
+    const notifier = this.getPurgeNotifier();
+    if (notifier) {
+      for (const member of txResult.affected) {
+        await notifier.notifyParticipantRemoved({
+          roomId: params.roomId,
+          participantId: member.id,
+          displayName: member.display_name,
+          role: member.role,
+          vehicleType: member.vehicle_type,
+          action: "REMOVED",
+          roomStateVersion: txResult.nextVersion,
+          serverTimestamp: nowIso,
+        });
+      }
+    }
+
+    return RevokeInviteResponseSchema.parse({
+      inviteId: txResult.inviteId,
+      revokedAt: txResult.revokedAt,
+      removedParticipantIds: txResult.affected.map((m) => m.id),
+    });
   }
 }
