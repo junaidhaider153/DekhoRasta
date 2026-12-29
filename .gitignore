@@ -4,11 +4,16 @@ node_modules/
 
 # Builds & caches
 .next/
+.expo/
 dist/
 build/
 coverage/
 .turbo/
 *.tsbuildinfo
+
+# Expo native prebuild artifacts (generated during EAS / local prebuild)
+apps/mobile-sender/android/
+apps/mobile-sender/ios/
 
 # Prisma 7 generated client
 apps/api/src/generated/
