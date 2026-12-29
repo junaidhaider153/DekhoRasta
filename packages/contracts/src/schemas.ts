@@ -107,6 +107,53 @@ export const AcknowledgeSafetyAlertBodySchema = z.object({
   action: z.enum(["ACKNOWLEDGE", "DISMISS"]).default("ACKNOWLEDGE"),
 });
 
+export const PushChannelSchema = z.enum(["WEB_PUSH", "EXPO_PUSH"]);
+
+export const RegisterPushSubscriptionBodySchema = z.discriminatedUnion("channel", [
+  z.object({
+    channel: z.literal("WEB_PUSH"),
+    endpoint: z
+      .string()
+      .trim()
+      .url()
+      .max(2048)
+      .refine((url) => url.startsWith("https://"), {
+        message: "Web Push endpoint must use https://",
+      }),
+    keys: z.object({
+      p256dh: z.string().trim().min(16).max(255),
+      auth: z.string().trim().min(8).max(255),
+    }),
+  }),
+  z.object({
+    channel: z.literal("EXPO_PUSH"),
+    expoPushToken: z
+      .string()
+      .trim()
+      .min(16)
+      .max(255)
+      .refine((tok) => /^Expo(?:nent)?PushToken\[[A-Za-z0-9\-_]+\]$/.test(tok), {
+        message: "Invalid Expo push token format",
+      }),
+  }),
+]);
+
+export const RegisterPushSubscriptionResponseSchema = z.object({
+  subscriptionId: z.string().uuid(),
+  channel: PushChannelSchema,
+  active: z.literal(true),
+});
+
+export const DeletePushSubscriptionBodySchema = z.object({
+  subscriptionId: z.string().uuid().optional(),
+  endpoint: z.string().trim().url().max(2048).optional(),
+  expoPushToken: z.string().trim().min(16).max(255).optional(),
+});
+
+export const DeletePushSubscriptionResponseSchema = z.object({
+  deletedCount: z.number().int().nonnegative(),
+});
+
 // --- REST Request Bodies ---
 
 export const CreateTripBodySchema = z.object({
@@ -359,4 +406,9 @@ export type SetTripRouteBody = z.infer<typeof SetTripRouteBodySchema>;
 export type SetTripRouteResponse = z.infer<typeof SetTripRouteResponseSchema>;
 export type AcknowledgeSafetyAlertBody = z.infer<typeof AcknowledgeSafetyAlertBodySchema>;
 export type AcknowledgeSafetyAlertResponse = z.infer<typeof AcknowledgeSafetyAlertResponseSchema>;
+export type PushChannel = z.infer<typeof PushChannelSchema>;
+export type RegisterPushSubscriptionBody = z.infer<typeof RegisterPushSubscriptionBodySchema>;
+export type RegisterPushSubscriptionResponse = z.infer<typeof RegisterPushSubscriptionResponseSchema>;
+export type DeletePushSubscriptionBody = z.infer<typeof DeletePushSubscriptionBodySchema>;
+export type DeletePushSubscriptionResponse = z.infer<typeof DeletePushSubscriptionResponseSchema>;
 export type RemoveParticipantResponse = z.infer<typeof RemoveParticipantResponseSchema>;

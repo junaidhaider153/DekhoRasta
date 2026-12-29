@@ -24,6 +24,7 @@ const EXPECTED_RLS_TABLES = [
   "road_flares",
   "guide_waypoints",
   "safety_alerts",
+  "push_subscriptions",
   "event_receipts",
   "room_audit_events",
 ] as const;
@@ -256,7 +257,7 @@ describe("PostgreSQL + PostGIS schema and security invariants (T1.1)", () => {
     expect(accErrConstraint).toBe("chk_live_locations_bounds");
   });
 
-  it("verifies deny-by-default Row Level Security is enabled on all 9 tables", async () => {
+  it("verifies deny-by-default Row Level Security is enabled on all 10 tables", async () => {
     const pool = getPgPool();
 
     const rlsRes = await pool.query<{ tablename: string; rowsecurity: boolean }>(

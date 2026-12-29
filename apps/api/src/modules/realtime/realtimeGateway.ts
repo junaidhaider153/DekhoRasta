@@ -24,6 +24,10 @@ import type { PrismaClient, VehicleType } from "../../generated/prisma/client";
 import { logger } from "../../lib/logger";
 import { FlareService } from "../flare/flareService";
 import { GuardianAnomalyService } from "../guardian/guardianAnomalyService";
+import {
+  PushNotificationService,
+  type PushDeliveryAdapter,
+} from "../guardian/pushDeliveryService";
 import { GuidePinService } from "../guide-pin/guidePinService";
 import { LocationService } from "../location/locationService";
 import { verifyParticipantJwt } from "../participant/sessionJwt";
@@ -49,6 +53,7 @@ export interface RealtimeSocketData {
 export interface AttachRealtimeGatewayOptions {
   config: AppConfig;
   getPrisma: () => PrismaClient;
+  pushAdapter?: PushDeliveryAdapter;
 }
 
 export interface RealtimeGatewayHandle extends PurgeRoomNotifier {
@@ -62,6 +67,7 @@ export interface RealtimeGatewayHandle extends PurgeRoomNotifier {
   flareService: FlareService;
   guidePinService: GuidePinService;
   guardianAnomalyService: GuardianAnomalyService;
+  pushNotificationService: PushNotificationService;
   notifySafetyAlert(payload: SafetyAlertNotificationPayload): void;
   onTripRouteUpdated(roomId: string): void;
   close(): Promise<void>;
@@ -79,12 +85,17 @@ export function attachRealtimeGateway(
   httpServer: http.Server,
   options: AttachRealtimeGatewayOptions
 ): RealtimeGatewayHandle {
-  const { config, getPrisma } = options;
+  const { config, getPrisma, pushAdapter } = options;
   const tripRoomService = new TripRoomService({ config, getPrisma });
   const locationService = new LocationService({ config, getPrisma });
   const flareService = new FlareService({ config, getPrisma });
   const guidePinService = new GuidePinService({ config, getPrisma });
   const guardianAnomalyService = new GuardianAnomalyService({ config, getPrisma });
+  const pushNotificationService = new PushNotificationService({
+    config,
+    getPrisma,
+    adapter: pushAdapter,
+  });
 
   const io = new Server<
     ClientToServerEventMap,
@@ -114,7 +125,23 @@ export function attachRealtimeGateway(
     guardianAnomalyService.clearRoomOffRouteTimers(roomId);
   };
 
-  guardianAnomalyService.setNotifier({ notifySafetyAlert });
+  guardianAnomalyService.setNotifier({
+    notifySafetyAlert: (emitted) => {
+      notifySafetyAlert(emitted);
+      if (emitted.alert.status === "OPEN") {
+        void pushNotificationService.deliverGuardianAlert(emitted).catch((err: unknown) => {
+          logger.warn(
+            {
+              event: "guardian_push_dispatch_error",
+              roomId: emitted.roomId,
+              errorName: err instanceof Error ? err.name : "UnknownError",
+            },
+            "Failed to dispatch guardian push alert"
+          );
+        });
+      }
+    },
+  });
 
   // Track active socket IDs per participant so multi-tab presence stays accurate.
   const socketsByParticipant = new Map<string, Set<string>>();
@@ -747,6 +774,7 @@ export function attachRealtimeGateway(
     flareService,
     guidePinService,
     guardianAnomalyService,
+    pushNotificationService,
     notifyRoomPurged,
     notifyParticipantRemoved,
     notifySafetyAlert,

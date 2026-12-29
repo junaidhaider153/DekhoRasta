@@ -93,6 +93,11 @@ enum SafetyAlertStatus {
   DISMISSED
 }
 
+enum PushChannel {
+  WEB_PUSH
+  EXPO_PUSH
+}
+
 model TripRoom {
   id                   String         @id @default(uuid()) @db.Uuid
   mode                 TripMode
@@ -115,9 +120,10 @@ model TripRoom {
   invites        TripInvite[]
   liveLocations  LiveLocation[]
   roadFlares     RoadFlare[]
-  guideWaypoints GuideWaypoint[]
-  safetyAlerts   SafetyAlert[]
-  auditEvents    RoomAuditEvent[]
+  guideWaypoints    GuideWaypoint[]
+  safetyAlerts      SafetyAlert[]
+  pushSubscriptions PushSubscription[]
+  auditEvents       RoomAuditEvent[]
 
   @@index([status, expiresAt])
   @@map("trip_rooms")
@@ -142,9 +148,10 @@ model TripParticipant {
   issuedInvites  TripInvite[]    @relation("InviteIssuer")
   joinedVia      TripInvite?     @relation("JoinedViaInvite", fields: [inviteId], references: [id], onDelete: SetNull)
   flares         RoadFlare[]
-  guideWaypoints GuideWaypoint[]
-  safetyAlerts   SafetyAlert[]
-  eventReceipts  EventReceipt[]
+  guideWaypoints    GuideWaypoint[]
+  safetyAlerts      SafetyAlert[]
+  pushSubscriptions PushSubscription[]
+  eventReceipts     EventReceipt[]
 
   @@index([roomId, status])
   @@map("trip_participants")
@@ -280,4 +287,25 @@ model RoomAuditEvent {
 
   @@index([roomId, createdAt])
   @@map("room_audit_events")
+}
+
+model PushSubscription {
+  // Ephemeral guardian push endpoint / Expo token. Deleted on Kill Room, expiry, or guardian revocation.
+  id            String      @id @default(uuid()) @db.Uuid
+  roomId        String      @map("room_id") @db.Uuid
+  participantId String      @map("participant_id") @db.Uuid
+  channel       PushChannel
+  endpoint      String?     @db.Text
+  p256dh        String?     @db.VarChar(255)
+  authSecret    String?     @map("auth_secret") @db.VarChar(255)
+  expoPushToken String?     @map("expo_push_token") @db.VarChar(255)
+  createdAt     DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime    @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  room        TripRoom        @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  participant TripParticipant @relation(fields: [participantId], references: [id], onDelete: Cascade)
+
+  @@index([roomId, participantId])
+  @@index([participantId])
+  @@map("push_subscriptions")
 }

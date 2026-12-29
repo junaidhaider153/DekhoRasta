@@ -9,6 +9,10 @@ import {
   createTripRateLimiters,
   type RateLimitOverrideOptions,
 } from "../../middleware/rateLimiters";
+import {
+  PushNotificationService,
+  type PushDeliveryAdapter,
+} from "../guardian/pushDeliveryService";
 import type { PurgeRoomNotifier } from "./purgeRoom";
 import { TripRoomService } from "./tripRoomService";
 
@@ -16,12 +20,18 @@ export interface TripRoomRouterDeps {
   getPrisma: () => PrismaClient;
   config: AppConfig;
   getPurgeNotifier?: () => PurgeRoomNotifier | null;
+  pushAdapter?: PushDeliveryAdapter;
   rateLimits?: RateLimitOverrideOptions;
 }
 
 export function createTripRoomRouter(deps: TripRoomRouterDeps): Router {
   const router = Router();
   const service = new TripRoomService(deps);
+  const pushService = new PushNotificationService({
+    getPrisma: deps.getPrisma,
+    config: deps.config,
+    adapter: deps.pushAdapter,
+  });
   const limiters = createTripRateLimiters(deps.config.tripPolicy.rate_limits, deps.rateLimits);
   const requireParticipantSession = createAuthSessionMiddleware({
     jwtSecret: deps.config.env.sessionJwtSecret,
@@ -178,6 +188,36 @@ export function createTripRoomRouter(deps: TripRoomRouterDeps): Router {
         rawBody: req.body,
       });
       res.status(200).json(acked);
+    }
+  );
+
+  router.post(
+    "/trips/:id/push-subscriptions",
+    limiters.roomAction,
+    requireParticipantSession,
+    async (req, res) => {
+      const session = getParticipantSession(res);
+      const saved = await pushService.registerSubscription({
+        roomId: session.roomId,
+        participantId: session.participantId,
+        rawBody: req.body,
+      });
+      res.status(201).json(saved);
+    }
+  );
+
+  router.delete(
+    "/trips/:id/push-subscriptions",
+    limiters.roomAction,
+    requireParticipantSession,
+    async (req, res) => {
+      const session = getParticipantSession(res);
+      const removed = await pushService.deleteSubscriptions({
+        roomId: session.roomId,
+        participantId: session.participantId,
+        rawBody: req.body,
+      });
+      res.status(200).json(removed);
     }
   );
 

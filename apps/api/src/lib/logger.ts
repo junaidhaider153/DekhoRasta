@@ -25,6 +25,12 @@ export const REDACTED_PATHS: readonly string[] = [
   "databaseUrl",
   "inviteUrl",
   "secret",
+  "endpoint",
+  "p256dh",
+  "auth",
+  "authSecret",
+  "expoPushToken",
+  "vapidPrivateKey",
   "*.lat",
   "*.lng",
   "*.latitude",
@@ -37,6 +43,12 @@ export const REDACTED_PATHS: readonly string[] = [
   "*.databaseUrl",
   "*.inviteUrl",
   "*.secret",
+  "*.endpoint",
+  "*.p256dh",
+  "*.auth",
+  "*.authSecret",
+  "*.expoPushToken",
+  "*.vapidPrivateKey",
   "*.authorization",
   "*.cookie",
   "*.*.lat",
@@ -51,17 +63,24 @@ export const REDACTED_PATHS: readonly string[] = [
   "*.*.databaseUrl",
   "*.*.inviteUrl",
   "*.*.secret",
+  "*.*.endpoint",
+  "*.*.p256dh",
+  "*.*.auth",
+  "*.*.authSecret",
+  "*.*.expoPushToken",
+  "*.*.vapidPrivateKey",
   "*.*.authorization",
   "*.*.cookie",
 ];
 
 const SENSITIVE_KEY_PATTERN =
-  /^(authorization|cookie|lat|lng|latitude|longitude|token|invitetoken|sessiontoken|shortcode|short_code|password|databaseurl|database_url|inviteurl|invite_url|secret|session_jwt_secret|invite_hmac_secret)$/i;
+  /^(authorization|cookie|lat|lng|latitude|longitude|token|invitetoken|sessiontoken|shortcode|short_code|password|databaseurl|database_url|inviteurl|invite_url|secret|session_jwt_secret|invite_hmac_secret|endpoint|p256dh|auth|authsecret|auth_secret|expopushtoken|expo_push_token|vapidprivatekey|vapid_private_key)$/i;
 
 const SENSITIVE_STRING_PATTERNS: readonly RegExp[] = [
   /\bBearer\s+[A-Za-z0-9\-._~+/]+=*/gi,
   /\bpostgres(?:ql)?:\/\/[^\s"'`]+/gi,
   /#[tc]=[A-Za-z0-9\-_]+/gi,
+  /\bExpo(?:nent)?PushToken\[[A-Za-z0-9\-_]+\]/g,
 ];
 
 export function sanitizeStringValue(value: string): string {

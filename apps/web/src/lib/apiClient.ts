@@ -1,16 +1,24 @@
 import {
+  AcknowledgeSafetyAlertBodySchema,
+  AcknowledgeSafetyAlertResponseSchema,
   CreateInviteBodySchema,
   CreateInviteResponseSchema,
   CreateTripBodySchema,
   CreateTripResponseSchema,
+  DeletePushSubscriptionBodySchema,
+  DeletePushSubscriptionResponseSchema,
   EndTripBodySchema,
   ErrorCodeSchema,
   ErrorEnvelopeSchema,
   JoinTripBodySchema,
   JoinTripResponseSchema,
+  ListInvitesResponseSchema,
   PreviewTripBodySchema,
   PreviewTripResponseSchema,
+  RegisterPushSubscriptionBodySchema,
+  RegisterPushSubscriptionResponseSchema,
   RemoveParticipantResponseSchema,
+  RevokeInviteResponseSchema,
   TripSnapshotSchema,
   type TripSnapshot,
 } from "@rastalive/contracts";
@@ -321,5 +329,86 @@ export async function createOrRotateInvite(
       body: JSON.stringify(body),
     },
     CreateInviteResponseSchema
+  );
+}
+
+export async function listInvitations(
+  roomId: string,
+  sessionToken: string
+): Promise<z.infer<typeof ListInvitesResponseSchema>> {
+  return requestJson(
+    `/api/v1/trips/${encodeURIComponent(roomId)}/invitations`,
+    {
+      method: "GET",
+      headers: { Authorization: `Bearer ${sessionToken}` },
+    },
+    ListInvitesResponseSchema
+  );
+}
+
+export async function revokeInvitation(
+  roomId: string,
+  inviteId: string,
+  sessionToken: string
+): Promise<z.infer<typeof RevokeInviteResponseSchema>> {
+  return requestJson(
+    `/api/v1/trips/${encodeURIComponent(roomId)}/invitations/${encodeURIComponent(inviteId)}`,
+    {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${sessionToken}` },
+    },
+    RevokeInviteResponseSchema
+  );
+}
+
+export async function acknowledgeSafetyAlert(
+  roomId: string,
+  alertId: string,
+  sessionToken: string,
+  action: "ACKNOWLEDGE" | "DISMISS" = "ACKNOWLEDGE"
+): Promise<z.infer<typeof AcknowledgeSafetyAlertResponseSchema>> {
+  const body = AcknowledgeSafetyAlertBodySchema.parse({ action });
+  return requestJson(
+    `/api/v1/trips/${encodeURIComponent(roomId)}/alerts/${encodeURIComponent(alertId)}/ack`,
+    {
+      method: "POST",
+      headers: { Authorization: `Bearer ${sessionToken}` },
+      body: JSON.stringify(body),
+    },
+    AcknowledgeSafetyAlertResponseSchema
+  );
+}
+
+export async function registerPushSubscription(
+  roomId: string,
+  sessionToken: string,
+  input: z.input<typeof RegisterPushSubscriptionBodySchema>
+): Promise<z.infer<typeof RegisterPushSubscriptionResponseSchema>> {
+  const body = RegisterPushSubscriptionBodySchema.parse(input);
+  return requestJson(
+    `/api/v1/trips/${encodeURIComponent(roomId)}/push-subscriptions`,
+    {
+      method: "POST",
+      headers: { Authorization: `Bearer ${sessionToken}` },
+      body: JSON.stringify(body),
+    },
+    RegisterPushSubscriptionResponseSchema
+  );
+}
+
+export async function deletePushSubscriptions(
+  roomId: string,
+  sessionToken: string,
+  input: z.input<typeof DeletePushSubscriptionBodySchema> = {}
+): Promise<z.infer<typeof DeletePushSubscriptionResponseSchema>> {
+  const body = DeletePushSubscriptionBodySchema.parse(input);
+  return requestJson(
+    `/api/v1/trips/${encodeURIComponent(roomId)}/push-subscriptions`,
+    {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${sessionToken}` },
+      body: JSON.stringify(body),
+    },
+    DeletePushSubscriptionResponseSchema
   );
 }

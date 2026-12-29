@@ -313,6 +313,8 @@ export default function JoinPage() {
     ? new Date(preview.expiresAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
     : preview.expiresAt;
 
+  const isSafeTripPreview = preview.mode === "SAFE_TRIP";
+
   return (
     <main className="mx-auto flex min-h-dvh max-w-md flex-col justify-center gap-4 px-4 py-8">
       {/* In-app browser warning before joining (WhatsApp/Instagram/Facebook/LINE) */}
@@ -339,12 +341,18 @@ export default function JoinPage() {
           </span>
           <span
             className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ring-1 ${
-              preview.mode === "GUIDE_ME"
-                ? "bg-indigo-950 text-indigo-300 ring-indigo-500/40"
-                : "bg-emerald-950 text-emerald-300 ring-emerald-500/40"
+              isSafeTripPreview
+                ? "bg-rose-950 text-rose-200 ring-rose-500/40"
+                : preview.mode === "GUIDE_ME"
+                  ? "bg-indigo-950 text-indigo-300 ring-indigo-500/40"
+                  : "bg-emerald-950 text-emerald-300 ring-emerald-500/40"
             }`}
           >
-            {preview.mode === "GUIDE_ME" ? "Guide Me" : "Convoy"}
+            {isSafeTripPreview
+              ? "Safe Trip · Guardian"
+              : preview.mode === "GUIDE_ME"
+                ? "Guide Me"
+                : "Convoy"}
           </span>
         </div>
 
@@ -377,9 +385,9 @@ export default function JoinPage() {
         <div className="mt-4 rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-xs text-slate-300">
           <div className="font-semibold text-slate-100">Location &amp; Privacy Disclosure</div>
           <p className="mt-1 leading-relaxed text-slate-300">
-            Only members of this temporary trip room can see your live position. No permanent GPS
-            route history is saved, and all active locations clear when the trip ends or expires.
-            Browser tracking pauses when your screen locks.
+            {isSafeTripPreview
+              ? "You are joining as a private Guardian to follow this traveler's live trip and receive advisory check-in alerts. Your own location is never shared, and the traveler can revoke access at any time."
+              : "Only members of this temporary trip room can see your live position. No permanent GPS route history is saved, and all active locations clear when the trip ends or expires. Browser tracking pauses when your screen locks."}
           </p>
         </div>
 
@@ -394,68 +402,72 @@ export default function JoinPage() {
               maxLength={40}
               value={displayName}
               onChange={(e) => setDisplayName(e.target.value)}
-              placeholder="e.g. Bilal (Silver Corolla)"
+              placeholder={isSafeTripPreview ? "e.g. Abbu, Ammi" : "e.g. Bilal (Silver Corolla)"}
               className="min-h-[48px] w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 text-sm text-slate-50 placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none"
             />
           </label>
 
-          <div className="grid grid-cols-2 gap-3">
-            <label className="block space-y-1.5">
-              <span className="text-xs font-medium text-slate-200">Vehicle</span>
-              <select
-                value={vehicleType}
-                onChange={(e) => setVehicleType(e.target.value as VehicleType)}
-                className="min-h-[48px] w-full rounded-xl border border-slate-700 bg-slate-950 px-3 text-sm text-slate-50 focus:border-emerald-500 focus:outline-none"
-              >
-                {VEHICLE_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            </label>
+          {!isSafeTripPreview ? (
+            <>
+              <div className="grid grid-cols-2 gap-3">
+                <label className="block space-y-1.5">
+                  <span className="text-xs font-medium text-slate-200">Vehicle</span>
+                  <select
+                    value={vehicleType}
+                    onChange={(e) => setVehicleType(e.target.value as VehicleType)}
+                    className="min-h-[48px] w-full rounded-xl border border-slate-700 bg-slate-950 px-3 text-sm text-slate-50 focus:border-emerald-500 focus:outline-none"
+                  >
+                    {VEHICLE_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
 
-            <label className="block space-y-1.5">
-              <span className="text-xs font-medium text-slate-200">Note (optional)</span>
-              <input
-                type="text"
-                maxLength={40}
-                value={vehicleInfo}
-                onChange={(e) => setVehicleInfo(e.target.value)}
-                placeholder="Car color/model"
-                className="min-h-[48px] w-full rounded-xl border border-slate-700 bg-slate-950 px-3 text-sm text-slate-50 placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none"
-              />
-            </label>
-          </div>
+                <label className="block space-y-1.5">
+                  <span className="text-xs font-medium text-slate-200">Note (optional)</span>
+                  <input
+                    type="text"
+                    maxLength={40}
+                    value={vehicleInfo}
+                    onChange={(e) => setVehicleInfo(e.target.value)}
+                    placeholder="Car color/model"
+                    className="min-h-[48px] w-full rounded-xl border border-slate-700 bg-slate-950 px-3 text-sm text-slate-50 placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none"
+                  />
+                </label>
+              </div>
 
-          {/* Role Toggle (UI_SPEC.md Screen 2) */}
-          <div className="space-y-1.5">
-            <span className="text-xs font-medium text-slate-200">How are you joining?</span>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setRequestedRole("TRAVELER")}
-                className={`min-h-[48px] rounded-xl border px-3 text-xs font-semibold transition ${
-                  requestedRole === "TRAVELER"
-                    ? "border-emerald-500 bg-emerald-950/60 text-emerald-200"
-                    : "border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-600"
-                }`}
-              >
-                Share My Location
-              </button>
-              <button
-                type="button"
-                onClick={() => setRequestedRole("VIEWER")}
-                className={`min-h-[48px] rounded-xl border px-3 text-xs font-semibold transition ${
-                  requestedRole === "VIEWER"
-                    ? "border-emerald-500 bg-emerald-950/60 text-emerald-200"
-                    : "border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-600"
-                }`}
-              >
-                View Only
-              </button>
-            </div>
-          </div>
+              {/* Role Toggle (UI_SPEC.md Screen 2 — hidden on Guardian links) */}
+              <div className="space-y-1.5">
+                <span className="text-xs font-medium text-slate-200">How are you joining?</span>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setRequestedRole("TRAVELER")}
+                    className={`min-h-[48px] rounded-xl border px-3 text-xs font-semibold transition ${
+                      requestedRole === "TRAVELER"
+                        ? "border-emerald-500 bg-emerald-950/60 text-emerald-200"
+                        : "border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-600"
+                    }`}
+                  >
+                    Share My Location
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRequestedRole("VIEWER")}
+                    className={`min-h-[48px] rounded-xl border px-3 text-xs font-semibold transition ${
+                      requestedRole === "VIEWER"
+                        ? "border-emerald-500 bg-emerald-950/60 text-emerald-200"
+                        : "border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-600"
+                    }`}
+                  >
+                    View Only
+                  </button>
+                </div>
+              </div>
+            </>
+          ) : null}
 
           <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-slate-800 bg-slate-950/50 p-3 text-xs text-slate-300">
             <input
@@ -465,10 +477,11 @@ export default function JoinPage() {
               className="mt-0.5 h-4 w-4 rounded border-slate-600 accent-emerald-500"
             />
             <span>
-              I agree to join this temporary room.{" "}
-              {requestedRole === "TRAVELER"
-                ? "My live location will be visible to room members only while I keep this screen open."
-                : "I am joining in View Only mode and will not share my location."}
+              {isSafeTripPreview
+                ? "I agree to view this temporary Safe Trip as a Guardian. DekhoRasta alerts are advisory check-ins only and do not contact emergency services automatically."
+                : requestedRole === "TRAVELER"
+                  ? "I agree to join this temporary room. My live location will be visible to room members only while I keep this screen open."
+                  : "I agree to join this temporary room in View Only mode and will not share my location."}
             </span>
           </label>
 
@@ -487,7 +500,11 @@ export default function JoinPage() {
             disabled={joining}
             className="min-h-[54px] w-full rounded-xl bg-emerald-600 px-5 text-base font-semibold text-white shadow transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-60"
           >
-            {joining ? "Joining Convoy..." : "Join Trip Room"}
+            {joining
+              ? "Joining..."
+              : isSafeTripPreview
+                ? "Join as Guardian"
+                : "Join Trip Room"}
           </button>
         </form>
 

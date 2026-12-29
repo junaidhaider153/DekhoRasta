@@ -132,4 +132,58 @@ describe("Redacted structured pino logger (T1.8)", () => {
     expect(parsed.msg).toBe("Database check failed");
     expect(parsed.err.message).toContain(REDACTED_VALUE);
   });
+
+  it("redacts Web Push endpoints, p256dh/auth keys, Expo push tokens, and VAPID private keys (T2.5)", () => {
+    const { lines, testLogger } = createMemoryLogCapture();
+
+    const secretEndpoint = "https://fcm.googleapis.com/fcm/send/super-secret-subscription-id-999";
+    const secretP256dh = "BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM";
+    const secretAuth = "tBHItJI5svbpez7KI4CCXg";
+    const secretExpoToken = "ExponentPushToken[secretDeviceTokenXYZ123]";
+    const secretVapidPrivate = "vapid-private-secret-key-0123456789abcdef";
+
+    testLogger.info(
+      {
+        event: "push_test",
+        endpoint: secretEndpoint,
+        keys: {
+          p256dh: secretP256dh,
+          auth: secretAuth,
+        },
+        authSecret: secretAuth,
+        expoPushToken: secretExpoToken,
+        vapidPrivateKey: secretVapidPrivate,
+      },
+      `Dispatching push to ${secretExpoToken}`
+    );
+
+    expect(lines.length).toBe(1);
+    const rawOutput = lines[0] ?? "";
+
+    for (const secret of [
+      secretEndpoint,
+      secretP256dh,
+      secretAuth,
+      secretExpoToken,
+      secretVapidPrivate,
+    ]) {
+      expect(rawOutput).not.toContain(secret);
+    }
+
+    const parsed = JSON.parse(rawOutput) as {
+      endpoint: string;
+      keys: { p256dh: string; auth: string };
+      authSecret: string;
+      expoPushToken: string;
+      vapidPrivateKey: string;
+      msg: string;
+    };
+    expect(parsed.endpoint).toBe(REDACTED_VALUE);
+    expect(parsed.keys.p256dh).toBe(REDACTED_VALUE);
+    expect(parsed.keys.auth).toBe(REDACTED_VALUE);
+    expect(parsed.authSecret).toBe(REDACTED_VALUE);
+    expect(parsed.expoPushToken).toBe(REDACTED_VALUE);
+    expect(parsed.vapidPrivateKey).toBe(REDACTED_VALUE);
+    expect(parsed.msg).toContain(REDACTED_VALUE);
+  });
 });

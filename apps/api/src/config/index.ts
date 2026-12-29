@@ -42,6 +42,15 @@ export const EnvConfigSchema = z
       .enum(["true", "false"])
       .optional()
       .transform((v) => v === "true"),
+    VAPID_PUBLIC_KEY: z.string().trim().min(1).optional(),
+    VAPID_PRIVATE_KEY: z.string().trim().min(1).optional(),
+    VAPID_SUBJECT: z
+      .string()
+      .trim()
+      .refine((v) => v.startsWith("mailto:") || v.startsWith("https://"), {
+        message: "VAPID_SUBJECT must start with mailto: or https://",
+      })
+      .optional(),
   })
   .transform((env) => ({
     nodeEnv: env.NODE_ENV,
@@ -52,6 +61,9 @@ export const EnvConfigSchema = z
     corsOrigin: env.CORS_ORIGIN,
     publicWebUrl: env.PUBLIC_WEB_URL ?? env.CORS_ORIGIN,
     tripCreationDisabled: env.TRIP_CREATION_DISABLED,
+    vapidPublicKey: env.VAPID_PUBLIC_KEY ?? null,
+    vapidPrivateKey: env.VAPID_PRIVATE_KEY ?? null,
+    vapidSubject: env.VAPID_SUBJECT ?? null,
   }));
 
 export type EnvConfig = z.infer<typeof EnvConfigSchema>;

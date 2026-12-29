@@ -12,6 +12,7 @@ import {
   ParticipantStatusEventSchema,
   RoadFlareCreatedEventSchema,
   RoadFlareResolvedEventSchema,
+  SafetyAlertEventSchema,
   ServerToClientEvents,
   ShortCodeSchema,
   TripErrorPayloadSchema,
@@ -22,11 +23,15 @@ import {
   type GuideWaypointDto,
   type ParticipantDto,
   type RoadFlareDto,
+  type SafetyAlertDto,
+  type TripInviteSummaryDto,
   type TripSnapshot,
 } from "@rastalive/contracts";
 import { ActiveFlareBanner } from "@/components/ActiveFlareBanner";
+import { EmergencySheet } from "@/components/EmergencySheet";
 import { EndTripModal } from "@/components/EndTripModal";
 import { FlareSheet } from "@/components/FlareBar";
+import { GuardianAlertStack } from "@/components/GuardianAlertStack";
 import { GuidePinDrawer } from "@/components/GuidePinDrawer";
 import { LiveTripMap } from "@/components/LiveTripMap";
 import { ShareInviteModal } from "@/components/ShareInviteModal";
@@ -38,18 +43,28 @@ import {
   type AudioContextLike,
 } from "@/lib/flareHelpers";
 import {
+  filterVisibleSafetyAlerts,
+  isWebPushSupported,
+  urlBase64ToUint8Array,
+} from "@/lib/guardianHelpers";
+import {
   MAX_ACTIVE_GUIDE_PINS,
   canRoleManageGuidePins,
   filterActiveGuidePins,
 } from "@/lib/guidePinHelpers";
 import {
   ApiClientError,
+  acknowledgeSafetyAlert,
   createOrRotateInvite,
+  deletePushSubscriptions,
   endTrip,
   getTripState,
+  listInvitations,
   mapErrorToUiState,
   mapTerminalReasonToUiState,
+  registerPushSubscription,
   removeOrLeaveParticipant,
+  revokeInvitation,
   type TerminalReason,
   type UiErrorState,
 } from "@/lib/apiClient";
@@ -125,6 +140,26 @@ export default function TripRoomPage() {
   const [participantsById, setParticipantsById] = useState<Record<string, ParticipantDto>>({});
   const [flaresById, setFlaresById] = useState<Record<string, RoadFlareDto>>({});
   const [guidePinsById, setGuidePinsById] = useState<Record<string, GuideWaypointDto>>({});
+  const [safetyAlertsById, setSafetyAlertsById] = useState<Record<string, SafetyAlertDto>>({});
+  const [busyAlertId, setBusyAlertId] = useState<string | null>(null);
+  const [emergencySheetOpen, setEmergencySheetOpen] = useState(false);
+
+  // SAFE_TRIP individual guardian link management (CREATOR)
+  const [guardianInvites, setGuardianInvites] = useState<TripInviteSummaryDto[]>([]);
+  const [loadingGuardianInvites, setLoadingGuardianInvites] = useState(false);
+  const [latestGuardianInvite, setLatestGuardianInvite] = useState<{
+    label: string;
+    inviteUrl: string;
+  } | null>(null);
+  const [creatingGuardianInvite, setCreatingGuardianInvite] = useState(false);
+  const [guardianInviteError, setGuardianInviteError] = useState<string | null>(null);
+  const [revokingGuardianInviteId, setRevokingGuardianInviteId] = useState<string | null>(null);
+
+  // Web Push opt-in state (GUARDIAN)
+  const [webPushAvailable, setWebPushAvailable] = useState(false);
+  const [pushSubscribed, setPushSubscribed] = useState(false);
+  const [pushBusy, setPushBusy] = useState(false);
+
   const [pinPlacementMode, setPinPlacementMode] = useState(false);
   const [draftPinCoords, setDraftPinCoords] = useState<LatLngPoint | null>(null);
   const [viewerCount, setViewerCount] = useState(0);
@@ -154,10 +189,12 @@ export default function TripRoomPage() {
   const audioCtxRef = useRef<AudioContextLike | null>(null);
 
   const styleUrl = (process.env.NEXT_PUBLIC_MAP_STYLE_URL ?? DEFAULT_STYLE_URL).trim();
+  const vapidPublicKey = (process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY ?? "").trim();
 
   // Restore saved session strictly from localStorage on mount (CLIENT_SPEC.md §2).
   useEffect(() => {
     setInAppBrowser(detectInAppWebview(navigator.userAgent));
+    setWebPushAvailable(isWebPushSupported(vapidPublicKey));
     if (!roomId) {
       setSessionChecked(true);
       return;
@@ -169,7 +206,7 @@ export default function TripRoomPage() {
     setCreatorInviteUrl(stored?.inviteUrl ?? cachedInvite?.inviteUrl ?? null);
     setCreatorShortCode(stored?.shortCode ?? cachedInvite?.shortCode ?? null);
     setSessionChecked(true);
-  }, [roomId]);
+  }, [roomId, vapidPublicKey]);
 
   // 1-second UI tick driving freshness badges, GPS pause timers, and flare/pin auto-expiry.
   useEffect(() => {
@@ -310,6 +347,12 @@ export default function TripRoomPage() {
       nextPins[pin.id] = pin;
     }
     setGuidePinsById(nextPins);
+
+    const nextAlerts: Record<string, SafetyAlertDto> = {};
+    for (const alert of nextSnap.activeSafetyAlerts) {
+      nextAlerts[alert.id] = alert;
+    }
+    setSafetyAlertsById(nextAlerts);
   }, []);
 
   const handleTerminalExit = useCallback(
@@ -325,6 +368,7 @@ export default function TripRoomPage() {
       setShareModalOpen(false);
       setEndModalOpen(false);
       setFlareSheetOpen(false);
+      setEmergencySheetOpen(false);
       setMenuOpen(false);
 
       const uiState = explicitReason
@@ -607,6 +651,21 @@ export default function TripRoomPage() {
       });
     });
 
+    socket.on(ServerToClientEvents.SAFETY_ALERT, (raw: unknown) => {
+      const parsed = SafetyAlertEventSchema.safeParse(raw);
+      if (!parsed.success) return;
+      const { alert } = parsed.data;
+      setSafetyAlertsById((prev) => {
+        if (alert.status === "RESOLVED" || alert.status === "DISMISSED") {
+          if (!(alert.id in prev)) return prev;
+          const next = { ...prev };
+          delete next[alert.id];
+          return next;
+        }
+        return { ...prev, [alert.id]: alert };
+      });
+    });
+
     socket.on(ServerToClientEvents.TRIP_ENDED, (raw: unknown) => {
       const parsed = TripTerminalEventSchema.safeParse(raw);
       if (parsed.success) {
@@ -702,6 +761,194 @@ export default function TripRoomPage() {
     primeAudioContext(audioCtxRef);
   }, []);
 
+  const loadGuardianInvites = useCallback(async () => {
+    if (!session || session.role !== "CREATOR") return;
+    setLoadingGuardianInvites(true);
+    setGuardianInviteError(null);
+    try {
+      const res = await listInvitations(session.roomId, session.sessionToken);
+      setGuardianInvites(res.invitations.filter((i) => i.purpose === "SAFE_TRIP_GUARDIAN"));
+    } catch (err) {
+      if (err instanceof ApiClientError) {
+        const ui = mapErrorToUiState(err.code);
+        if (ui.clearSession) {
+          handleTerminalExit(err.code);
+          return;
+        }
+        setGuardianInviteError(ui.description);
+      } else {
+        setGuardianInviteError("Could not load guardian links.");
+      }
+    } finally {
+      setLoadingGuardianInvites(false);
+    }
+  }, [session, handleTerminalExit]);
+
+  const handleCreateGuardianInvite = useCallback(
+    async (label: string) => {
+      if (!session || session.role !== "CREATOR" || creatingGuardianInvite) return;
+      setCreatingGuardianInvite(true);
+      setGuardianInviteError(null);
+      try {
+        const res = await createOrRotateInvite(session.roomId, session.sessionToken, {
+          purpose: "SAFE_TRIP_GUARDIAN",
+          label,
+        });
+        setLatestGuardianInvite({ label, inviteUrl: res.inviteUrl });
+        await loadGuardianInvites();
+      } catch (err) {
+        if (err instanceof ApiClientError) {
+          const ui = mapErrorToUiState(err.code);
+          if (ui.clearSession) {
+            handleTerminalExit(err.code);
+            return;
+          }
+          setGuardianInviteError(ui.description);
+        } else {
+          setGuardianInviteError("Could not create guardian link. Check your connection.");
+        }
+      } finally {
+        setCreatingGuardianInvite(false);
+      }
+    },
+    [session, creatingGuardianInvite, handleTerminalExit, loadGuardianInvites]
+  );
+
+  const handleRevokeGuardianInvite = useCallback(
+    async (inviteId: string) => {
+      if (!session || session.role !== "CREATOR" || revokingGuardianInviteId) return;
+      const confirmed = window.confirm(
+        "Revoke this guardian's link? They will be disconnected immediately; other guardians will not be affected."
+      );
+      if (!confirmed) return;
+
+      setRevokingGuardianInviteId(inviteId);
+      setGuardianInviteError(null);
+      try {
+        const res = await revokeInvitation(session.roomId, inviteId, session.sessionToken);
+        if (res.removedParticipantIds.length > 0) {
+          setParticipantsById((prev) => {
+            const next = { ...prev };
+            for (const pid of res.removedParticipantIds) {
+              delete next[pid];
+            }
+            return next;
+          });
+        }
+        await loadGuardianInvites();
+        setInfoNotice("Guardian access revoked.");
+      } catch (err) {
+        if (err instanceof ApiClientError) {
+          const ui = mapErrorToUiState(err.code);
+          if (ui.clearSession) {
+            handleTerminalExit(err.code);
+            return;
+          }
+          setGuardianInviteError(ui.description);
+        } else {
+          setGuardianInviteError("Could not revoke guardian link. Please retry.");
+        }
+      } finally {
+        setRevokingGuardianInviteId(null);
+      }
+    },
+    [session, revokingGuardianInviteId, handleTerminalExit, loadGuardianInvites]
+  );
+
+  const handleAcknowledgeSafetyAlert = useCallback(
+    async (alertId: string, action: "ACKNOWLEDGE" | "DISMISS") => {
+      if (!session || busyAlertId) return;
+      setBusyAlertId(alertId);
+      try {
+        const res = await acknowledgeSafetyAlert(
+          session.roomId,
+          alertId,
+          session.sessionToken,
+          action
+        );
+        setSafetyAlertsById((prev) => {
+          if (res.alert.status === "DISMISSED" || res.alert.status === "RESOLVED") {
+            const next = { ...prev };
+            delete next[alertId];
+            return next;
+          }
+          return { ...prev, [alertId]: res.alert };
+        });
+      } catch (err) {
+        if (err instanceof ApiClientError) {
+          const ui = mapErrorToUiState(err.code);
+          if (ui.clearSession) {
+            handleTerminalExit(err.code);
+            return;
+          }
+          setTransientError(ui.description);
+        } else {
+          setTransientError("Could not update alert. Please retry.");
+        }
+      } finally {
+        setBusyAlertId(null);
+      }
+    },
+    [session, busyAlertId, handleTerminalExit]
+  );
+
+  const handleToggleWebPush = useCallback(async () => {
+    if (!session || !webPushAvailable || pushBusy) return;
+    setPushBusy(true);
+    setTransientError(null);
+    try {
+      if (pushSubscribed) {
+        const reg = await navigator.serviceWorker.getRegistration("/push-sw.js");
+        const existingSub = await reg?.pushManager.getSubscription();
+        await deletePushSubscriptions(session.roomId, session.sessionToken, {
+          ...(existingSub?.endpoint ? { endpoint: existingSub.endpoint } : {}),
+        });
+        await existingSub?.unsubscribe();
+        setPushSubscribed(false);
+        setInfoNotice("Push alerts turned off for this trip.");
+        return;
+      }
+
+      const permission = await Notification.requestPermission();
+      if (permission !== "granted") {
+        setTransientError("Notification permission was not granted in your browser.");
+        return;
+      }
+
+      const registration = await navigator.serviceWorker.register("/push-sw.js");
+      const subscription =
+        (await registration.pushManager.getSubscription()) ??
+        (await registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(vapidPublicKey),
+        }));
+
+      const json = subscription.toJSON();
+      if (!subscription.endpoint || !json.keys?.p256dh || !json.keys?.auth) {
+        throw new Error("Incomplete browser push subscription.");
+      }
+
+      await registerPushSubscription(session.roomId, session.sessionToken, {
+        channel: "WEB_PUSH",
+        endpoint: subscription.endpoint,
+        keys: {
+          p256dh: json.keys.p256dh,
+          auth: json.keys.auth,
+        },
+      });
+      setPushSubscribed(true);
+      setInfoNotice("Advisory push alerts enabled for this Safe Trip.");
+    } catch (err) {
+      if (err instanceof ApiClientError) {
+        setTransientError(mapErrorToUiState(err.code).description);
+      } else {
+        setTransientError("Could not update browser alerts right now.");
+      }
+    } finally {
+      setPushBusy(false);
+    }
+  }, [session, webPushAvailable, pushBusy, pushSubscribed, vapidPublicKey]);
+
   const handleConfirmEndTrip = useCallback(
     async (action: "COMPLETE" | "KILL") => {
       if (!session) return;
@@ -768,9 +1015,11 @@ export default function TripRoomPage() {
   const handleRemoveParticipant = useCallback(
     async (target: ParticipantDto) => {
       if (!session || session.role !== "CREATOR" || removingPid) return;
-      const confirmed = window.confirm(
-        `Remove ${target.displayName} from this trip? Their live location will be erased and the invite link and code will rotate automatically.`
-      );
+      const confirmMsg =
+        snapshot?.mode === "SAFE_TRIP"
+          ? `Remove ${target.displayName} from this Safe Trip? Their private link will be revoked immediately; other guardians will not be affected.`
+          : `Remove ${target.displayName} from this trip? Their live location will be erased and the invite link and code will rotate automatically.`;
+      const confirmed = window.confirm(confirmMsg);
       if (!confirmed) return;
 
       setRemovingPid(target.id);
@@ -950,6 +1199,16 @@ export default function TripRoomPage() {
     return filterActiveGuidePins(Object.values(guidePinsById), nowMs, serverOffsetMs);
   }, [guidePinsById, nowMs, serverOffsetMs]);
 
+  const visibleSafetyAlerts = useMemo(() => {
+    return filterVisibleSafetyAlerts(Object.values(safetyAlertsById));
+  }, [safetyAlertsById]);
+
+  const primaryTraveler = useMemo(() => {
+    return (
+      participants.find((p) => p.role === "CREATOR" || p.role === "TRAVELER") ?? null
+    );
+  }, [participants]);
+
   const selfCoords = useMemo(() => {
     if (!session) return null;
     const selfLoc = participantsById[session.participantId]?.location;
@@ -1042,14 +1301,17 @@ export default function TripRoomPage() {
   }
 
   const isCreator = session.role === "CREATOR";
+  const isGuardian = session.role === "GUARDIAN";
   const isGuideMeRoom = snapshot?.mode === "GUIDE_ME";
+  const isSafeTripRoom = snapshot?.mode === "SAFE_TRIP";
   const canShare = canRoleShareLocation(session.role);
   const canSendFlare = canRoleSendFlare(session.role) && session.role !== "GUIDE";
   const canManageGuidePins = canRoleManageGuidePins(snapshot?.mode, session.role);
   const isSharingActive = geoStatus.state === "STARTING" || geoStatus.state === "SHARING";
-  const effectiveShortCode = creatorShortCode ?? snapshot?.shortCode ?? null;
+  const effectiveShortCode = isSafeTripRoom ? null : (creatorShortCode ?? snapshot?.shortCode ?? null);
   const effectiveExpiresAt = snapshot?.expiresAt ?? session.expiresAt;
   const atGuidePinCap = visibleActiveGuidePins.length >= MAX_ACTIVE_GUIDE_PINS;
+  const travelerBatteryPct = primaryTraveler?.location?.batteryPct ?? null;
 
   const carPillLabel =
     liveCarsCount > 0
@@ -1113,6 +1375,19 @@ export default function TripRoomPage() {
                 👁 {viewerCount} watching
               </span>
             ) : null}
+            {isSafeTripRoom && travelerBatteryPct !== null ? (
+              <span
+                data-testid="traveler-battery-badge"
+                title="Traveler phone battery (reported by OS)"
+                className={`shrink-0 rounded-lg px-2 py-0.5 font-mono text-[11px] font-semibold ${
+                  travelerBatteryPct < 12
+                    ? "bg-red-950/90 text-red-200 ring-1 ring-red-500/50"
+                    : "bg-slate-800/90 text-emerald-300"
+                }`}
+              >
+                🔋 {travelerBatteryPct}%
+              </span>
+            ) : null}
           </div>
         </div>
 
@@ -1125,10 +1400,13 @@ export default function TripRoomPage() {
                 setMenuOpen(false);
                 setRotateInviteError(null);
                 setShareModalOpen(true);
+                if (isSafeTripRoom) {
+                  void loadGuardianInvites();
+                }
               }}
               className="min-h-[44px] rounded-2xl bg-emerald-600 px-3.5 text-xs font-semibold text-white shadow-lg hover:bg-emerald-500"
             >
-              Invite
+              {isSafeTripRoom ? "Guardians" : "Invite"}
             </button>
           ) : null}
 
@@ -1188,6 +1466,18 @@ export default function TripRoomPage() {
 
       {/* Floating Contextual Alerts Stack (directly below header — renders only when relevant) */}
       <div className="pointer-events-none absolute inset-x-3 top-[64px] z-20 mx-auto flex max-w-lg flex-col gap-1.5">
+        {isSafeTripRoom && visibleSafetyAlerts.length > 0 ? (
+          <div className="pointer-events-auto">
+            <GuardianAlertStack
+              alerts={visibleSafetyAlerts}
+              nowMs={nowMs}
+              serverOffsetMs={serverOffsetMs}
+              busyAlertId={busyAlertId}
+              onAcknowledge={handleAcknowledgeSafetyAlert}
+            />
+          </div>
+        ) : null}
+
         {visibleActiveFlares.length > 0 ? (
           <div className="pointer-events-auto overflow-hidden rounded-2xl border border-amber-500/40 shadow-xl">
             <ActiveFlareBanner
@@ -1389,13 +1679,17 @@ export default function TripRoomPage() {
                     ? p.isOnline
                       ? "Guide online"
                       : "Guide offline"
-                    : p.role === "VIEWER"
+                    : p.role === "GUARDIAN"
                       ? p.isOnline
-                        ? "Watching"
-                        : "Offline"
-                      : p.isOnline
-                        ? "Not sharing GPS"
-                        : "Offline";
+                        ? "Guardian watching"
+                        : "Guardian offline"
+                      : p.role === "VIEWER"
+                        ? p.isOnline
+                          ? "Watching"
+                          : "Offline"
+                        : p.isOnline
+                          ? "Not sharing GPS"
+                          : "Offline";
 
                 const lastSeenClock = new Date(p.lastSeenAt).toLocaleTimeString([], {
                   hour: "2-digit",
@@ -1523,6 +1817,33 @@ export default function TripRoomPage() {
               {atGuidePinCap ? "3 / 3 Pins" : "+ Drop Pin"}
             </button>
           ) : null}
+
+          {/* SAFE_TRIP Guardian Web Push opt-in (hidden cleanly if browser/VAPID unavailable) */}
+          {isSafeTripRoom && isGuardian && webPushAvailable ? (
+            <button
+              type="button"
+              disabled={pushBusy}
+              onClick={() => void handleToggleWebPush()}
+              className={`min-h-[50px] rounded-2xl px-4 text-xs font-semibold shadow-xl transition disabled:opacity-50 ${
+                pushSubscribed
+                  ? "border border-emerald-500/60 bg-emerald-950/90 text-emerald-200 hover:bg-emerald-900"
+                  : "border border-amber-500/60 bg-slate-950/92 text-amber-200 hover:bg-slate-900"
+              }`}
+            >
+              {pushBusy ? "Saving..." : pushSubscribed ? "🔔 Alerts On" : "🔔 Enable Alerts"}
+            </button>
+          ) : null}
+
+          {/* SAFE_TRIP Emergency Help sheet button (both Traveler and Guardian) */}
+          {isSafeTripRoom ? (
+            <button
+              type="button"
+              onClick={() => setEmergencySheetOpen(true)}
+              className="min-h-[50px] rounded-2xl border border-red-500/70 bg-red-600 px-4 text-xs font-bold text-white shadow-xl transition hover:bg-red-500"
+            >
+              Emergency Help
+            </button>
+          ) : null}
         </div>
 
         {/* Compact Bottom Floating Pills: Collapsible Cars Pill + Guide Pins Pill */}
@@ -1584,13 +1905,27 @@ export default function TripRoomPage() {
         inviteUrl={creatorInviteUrl}
         shortCode={effectiveShortCode}
         expiresAt={effectiveExpiresAt}
-        onRotateInvite={handleRotateInvite}
+        onRotateInvite={isSafeTripRoom ? undefined : handleRotateInvite}
         rotating={rotatingInvite}
         rotateError={rotateInviteError}
         guideInviteUrl={guideInviteUrl}
         onCreateGuideInvite={isGuideMeRoom ? handleCreateGuideInvite : undefined}
         creatingGuideInvite={creatingGuideInvite}
         guideInviteError={guideInviteError}
+        guardianInvites={guardianInvites}
+        loadingGuardianInvites={loadingGuardianInvites}
+        latestGuardianInvite={latestGuardianInvite}
+        onCreateGuardianInvite={isSafeTripRoom ? handleCreateGuardianInvite : undefined}
+        creatingGuardianInvite={creatingGuardianInvite}
+        guardianInviteError={guardianInviteError}
+        onRevokeGuardianInvite={isSafeTripRoom ? handleRevokeGuardianInvite : undefined}
+        revokingGuardianInviteId={revokingGuardianInviteId}
+      />
+
+      <EmergencySheet
+        open={emergencySheetOpen}
+        onClose={() => setEmergencySheetOpen(false)}
+        traveler={primaryTraveler}
       />
 
       <EndTripModal

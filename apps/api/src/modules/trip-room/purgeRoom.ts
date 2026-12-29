@@ -137,11 +137,12 @@ export async function purgeRoom(params: PurgeRoomParams): Promise<PurgeRoomResul
         data: { revokedAt: now },
       });
 
-      // 3. Delete all live locations, flares, guide pins, safety alerts, and event receipts.
+      // 3. Delete all live locations, flares, guide pins, safety alerts, push subscriptions, and event receipts.
       await tx.$executeRaw`DELETE FROM live_locations WHERE room_id = ${roomId}::uuid`;
       await tx.$executeRaw`DELETE FROM road_flares WHERE room_id = ${roomId}::uuid`;
       await tx.$executeRaw`DELETE FROM guide_waypoints WHERE room_id = ${roomId}::uuid`;
       await tx.$executeRaw`DELETE FROM safety_alerts WHERE room_id = ${roomId}::uuid`;
+      await tx.$executeRaw`DELETE FROM push_subscriptions WHERE room_id = ${roomId}::uuid`;
       await tx.$executeRaw`
         DELETE FROM event_receipts
         WHERE participant_id IN (

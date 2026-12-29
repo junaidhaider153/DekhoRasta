@@ -890,6 +890,12 @@ export class TripRoomService {
             AND room_id = ${params.roomId}::uuid
         `;
 
+        await tx.$executeRaw`
+          DELETE FROM push_subscriptions
+          WHERE participant_id = ${target.id}::uuid
+            AND room_id = ${params.roomId}::uuid
+        `;
+
         await tx.tripRoom.update({
           where: { id: params.roomId },
           data: { version: nextVersion },
@@ -1336,6 +1342,12 @@ export class TripRoomService {
 
           await tx.$executeRaw`
             DELETE FROM live_locations
+            WHERE participant_id = ${member.id}::uuid
+              AND room_id = ${params.roomId}::uuid
+          `;
+
+          await tx.$executeRaw`
+            DELETE FROM push_subscriptions
             WHERE participant_id = ${member.id}::uuid
               AND room_id = ${params.roomId}::uuid
           `;
