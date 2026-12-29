@@ -1,5 +1,6 @@
 import cors from "cors";
 import express from "express";
+import helmet from "helmet";
 import { ErrorEnvelopeSchema } from "@rastalive/contracts";
 import type { AppConfig } from "./config";
 import {
@@ -9,6 +10,7 @@ import {
 } from "./db/prisma";
 import type { PrismaClient } from "./generated/prisma/client";
 import { errorHandler } from "./middleware/errorHandler";
+import type { RateLimitOverrideOptions } from "./middleware/rateLimiters";
 import type { PurgeRoomNotifier } from "./modules/trip-room/purgeRoom";
 import { createTripRoomRouter } from "./modules/trip-room/tripRoomRoutes";
 
@@ -18,6 +20,7 @@ export interface CreateAppOptions {
   config?: AppConfig;
   getPrisma?: () => PrismaClient;
   getPurgeNotifier?: () => PurgeRoomNotifier | null;
+  rateLimits?: RateLimitOverrideOptions;
 }
 
 export function normalizeOrigin(origin: string): string {
@@ -31,6 +34,13 @@ export function createApp(options: CreateAppOptions): express.Express {
 
   app.set("trust proxy", 1);
   app.disable("x-powered-by");
+
+  app.use(
+    helmet({
+      // Allow cross-origin API JSON responses from the Vercel web frontend while keeping strict defaults.
+      crossOriginResourcePolicy: { policy: "cross-origin" },
+    })
+  );
 
   app.use(
     cors({
@@ -80,6 +90,7 @@ export function createApp(options: CreateAppOptions): express.Express {
         config: options.config,
         getPrisma: options.getPrisma ?? getPrismaClient,
         getPurgeNotifier: options.getPurgeNotifier,
+        rateLimits: options.rateLimits,
       })
     );
   }

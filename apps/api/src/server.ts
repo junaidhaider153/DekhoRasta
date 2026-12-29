@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { createApp } from "./app";
 import { loadAppConfig } from "./config";
 import { closeDatabaseClient, getPrismaClient } from "./db/prisma";
+import { logger } from "./lib/logger";
 import {
   attachRealtimeGateway,
   type RealtimeGatewayHandle,
@@ -36,14 +37,14 @@ const sweeper = startRoomSweeper({
 });
 
 server.listen(port, "0.0.0.0", () => {
-  console.log(`RastaLive API listening on http://0.0.0.0:${port}`);
+  logger.info({ event: "server_started", port }, "DekhoRasta API listening");
 });
 
 let shuttingDown = false;
 function shutdown(signal: string): void {
   if (shuttingDown) return;
   shuttingDown = true;
-  console.log(`Received ${signal}; shutting down RastaLive API...`);
+  logger.info({ event: "server_shutdown", signal }, "Shutting down DekhoRasta API");
   sweeper.stop();
   const forceTimer = setTimeout(() => process.exit(0), 5_000);
   forceTimer.unref();

@@ -2,6 +2,7 @@ import type { ErrorRequestHandler } from "express";
 import { ZodError } from "zod";
 import { ErrorEnvelopeSchema, type ErrorCodeSchema } from "@rastalive/contracts";
 import type { z } from "zod";
+import { logger } from "../lib/logger";
 
 export type ErrorCode = z.infer<typeof ErrorCodeSchema>;
 
@@ -53,6 +54,15 @@ export const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
     res.status(400).json(payload);
     return;
   }
+
+  // Log sanitized error metadata only (never headers, body, coordinates, or secrets).
+  logger.error(
+    {
+      event: "unhandled_http_error",
+      errorName: err instanceof Error ? err.name : "UnknownError",
+    },
+    "Unhandled HTTP error"
+  );
 
   // Never leak stack traces, SQL errors, coordinates, or secrets in HTTP responses.
   const payload = ErrorEnvelopeSchema.parse({

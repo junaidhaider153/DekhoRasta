@@ -3,6 +3,8 @@ import type { AddressInfo } from "node:net";
 import { ErrorEnvelopeSchema } from "@rastalive/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApp, normalizeOrigin } from "./app";
+import { loadAppConfig } from "./config";
+import type { PrismaClient } from "./generated/prisma/client";
 
 describe("@rastalive/api health and contract scaffold", () => {
   let server: http.Server;
@@ -90,5 +92,109 @@ describe("@rastalive/api health and contract scaffold", () => {
       headers: { Origin: "https://evil.example.com" },
     });
     expect(blockedRes.headers.get("access-control-allow-origin")).toBeNull();
+  });
+
+  it("sets helmet HTTP security headers on responses while preserving CORS", async () => {
+    const res = await fetch(`${baseUrl}/health/live`, {
+      headers: { Origin: "https://rastalive.vercel.app" },
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(res.headers.get("x-frame-options")).toBe("SAMEORIGIN");
+    expect(res.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(res.headers.get("x-powered-by")).toBeNull();
+    expect(res.headers.get("access-control-allow-origin")).toBe("https://rastalive.vercel.app");
+  });
+
+  it("enforces per-IP HTTP rate limits and global short-code circuit breaker with ErrorEnvelopeSchema 429", async () => {
+    const testConfig = loadAppConfig({
+      DATABASE_URL: "postgresql://user:pass@localhost:5432/rastalive",
+      SESSION_JWT_SECRET: "a".repeat(48),
+      INVITE_HMAC_SECRET: "b".repeat(48),
+      CORS_ORIGIN: "https://dekhorasta.vercel.app",
+      PUBLIC_WEB_URL: "https://dekhorasta.vercel.app",
+      NODE_ENV: "test",
+    });
+
+    // Stub Prisma client that returns null for short-code lookup so preview returns 404 (failed lookup).
+    const mockPrisma = {
+      tripRoom: {
+        findFirst: async () => null,
+      },
+    } as unknown as PrismaClient;
+
+    const limitedApp = createApp({
+      corsOrigin: testConfig.env.corsOrigin,
+      config: testConfig,
+      getPrisma: () => mockPrisma,
+      rateLimits: {
+        createTripPerMinute: 2,
+        previewOrJoinPerMinute: 10,
+        shortCodeLookupPerMinute: 10,
+        shortCodeGlobalFailuresPerMinute: 2,
+      },
+    });
+
+    const limitedServer = http.createServer(limitedApp);
+    await new Promise<void>((resolve) => {
+      limitedServer.listen(0, "127.0.0.1", () => resolve());
+    });
+    const addr = limitedServer.address() as AddressInfo;
+    const limitedUrl = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      // 1. Per-IP create limit (max 2/min): 1st & 2nd pass limiter (400 validation), 3rd returns 429 RATE_LIMITED.
+      const create1 = await fetch(`${limitedUrl}/api/v1/trips`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      expect(create1.status).toBe(400);
+
+      const create2 = await fetch(`${limitedUrl}/api/v1/trips`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      expect(create2.status).toBe(400);
+
+      const create3 = await fetch(`${limitedUrl}/api/v1/trips`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      expect(create3.status).toBe(429);
+      const create3Envelope = ErrorEnvelopeSchema.parse(await create3.json());
+      expect(create3Envelope.error.code).toBe("RATE_LIMITED");
+
+      // 2. Global short-code failure circuit breaker (max 2 failures/min across IPs).
+      const sc1 = await fetch(`${limitedUrl}/api/v1/trips/preview`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Forwarded-For": "198.51.100.10" },
+        body: JSON.stringify({ shortCode: "K7M4P9" }),
+      });
+      expect(sc1.status).toBe(404);
+
+      const sc2 = await fetch(`${limitedUrl}/api/v1/trips/preview`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Forwarded-For": "198.51.100.11" },
+        body: JSON.stringify({ shortCode: "K7M4P8" }),
+      });
+      expect(sc2.status).toBe(404);
+
+      // Even from a third distinct IP, the global short-code circuit breaker trips cleanly with 429.
+      const sc3 = await fetch(`${limitedUrl}/api/v1/trips/preview`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Forwarded-For": "198.51.100.12" },
+        body: JSON.stringify({ shortCode: "K7M4P7" }),
+      });
+      expect(sc3.status).toBe(429);
+      const sc3Envelope = ErrorEnvelopeSchema.parse(await sc3.json());
+      expect(sc3Envelope.error.code).toBe("RATE_LIMITED");
+    } finally {
+      await new Promise<void>((resolve, reject) => {
+        limitedServer.close((err) => (err ? reject(err) : resolve()));
+      });
+    }
   });
 });

@@ -247,9 +247,16 @@ export default function JoinPage() {
             </button>
           </form>
 
-          <div className="mt-4 text-center">
-            <Link href="/" className="text-xs font-medium text-emerald-400 hover:text-emerald-300">
+          <div className="mt-4 flex items-center justify-center gap-3 text-xs">
+            <Link href="/" className="font-medium text-emerald-400 hover:text-emerald-300">
               ← Back to DekhoRasta Home
+            </Link>
+            <span className="text-slate-700">·</span>
+            <Link
+              href="/privacy"
+              className="text-slate-400 underline decoration-slate-700 underline-offset-4 hover:text-slate-200"
+            >
+              Privacy &amp; Terms
             </Link>
           </div>
         </div>
@@ -395,9 +402,16 @@ export default function JoinPage() {
           </button>
         </form>
 
-        <div className="mt-4 text-center">
-          <Link href="/" className="text-xs font-medium text-slate-400 hover:text-slate-200">
+        <div className="mt-4 flex items-center justify-center gap-3 text-xs">
+          <Link href="/" className="font-medium text-slate-400 hover:text-slate-200">
             Cancel and return home
+          </Link>
+          <span className="text-slate-700">·</span>
+          <Link
+            href="/privacy"
+            className="text-slate-400 underline decoration-slate-700 underline-offset-4 hover:text-slate-200"
+          >
+            Privacy &amp; Terms
           </Link>
         </div>
       </div>

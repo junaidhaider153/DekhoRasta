@@ -1,5 +1,6 @@
 import type { AppConfig } from "../../config";
 import type { PrismaClient } from "../../generated/prisma/client";
+import { logger } from "../../lib/logger";
 import { purgeRoom, type PurgeRoomNotifier } from "./purgeRoom";
 
 const ACTIVE_ROOM_STATUSES = ["CREATED", "ACTIVE", "ALERTED"] as const;
@@ -89,10 +90,20 @@ export function startRoomSweeper(params: {
   };
 
   // Run one safe sweep pass on boot (never crash boot on transient DB unavailability).
-  void runNow().catch(() => {});
+  void runNow().catch((err: unknown) => {
+    logger.warn(
+      { event: "room_sweeper_error", errorName: err instanceof Error ? err.name : "UnknownError" },
+      "Initial room sweep failed"
+    );
+  });
 
   const timer = setInterval(() => {
-    void runNow().catch(() => {});
+    void runNow().catch((err: unknown) => {
+      logger.warn(
+        { event: "room_sweeper_error", errorName: err instanceof Error ? err.name : "UnknownError" },
+        "Scheduled room sweep failed"
+      );
+    });
   }, intervalMs);
   timer.unref();
 

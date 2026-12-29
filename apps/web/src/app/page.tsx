@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ShortCodeSchema, VehicleTypeSchema } from "@rastalive/contracts";
 import type { z } from "zod";
@@ -376,6 +377,12 @@ export default function HomePage() {
           </p>
         </form>
       </section>
+
+      <footer className="pb-2 text-center text-xs text-slate-500">
+        <Link href="/privacy" className="underline decoration-slate-700 underline-offset-4 hover:text-slate-300">
+          Privacy &amp; Terms
+        </Link>
+      </footer>
     </main>
   );
 }
