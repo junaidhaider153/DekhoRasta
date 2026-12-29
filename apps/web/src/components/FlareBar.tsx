@@ -17,6 +17,7 @@ export interface FlareBarProps {
   socket: FlareAckSocketLike | null;
   coords: { lat: number; lng: number } | null;
   onUserGesture?: () => void;
+  onRequestShareLocation?: () => void;
 }
 
 type SendUiState =
@@ -25,9 +26,15 @@ type SendUiState =
   | { phase: "SENT"; flareType: FlareType }
   | { phase: "FAILED"; attempt: PendingFlareAttempt; error: string };
 
-export function FlareBar({ socket, coords, onUserGesture }: FlareBarProps) {
+export function FlareBar({
+  socket,
+  coords,
+  onUserGesture,
+  onRequestShareLocation,
+}: FlareBarProps) {
   const [sendState, setSendState] = useState<SendUiState>({ phase: "IDLE" });
   const [holdingEmergency, setHoldingEmergency] = useState(false);
+  const [gpsPromptHighlighted, setGpsPromptHighlighted] = useState(false);
 
   const coordsRef = useRef(coords);
   coordsRef.current = coords;
@@ -94,7 +101,11 @@ export function FlareBar({ socket, coords, onUserGesture }: FlareBarProps) {
   }, [triggerFlare]);
 
   const handleEmergencyHoldStart = useCallback(() => {
-    if (!coordsRef.current || sendState.phase === "SENDING") return;
+    if (sendState.phase === "SENDING") return;
+    if (!coordsRef.current) {
+      setGpsPromptHighlighted(true);
+      return;
+    }
     onUserGesture?.();
     setHoldingEmergency(true);
     holdControllerRef.current?.start();
@@ -107,6 +118,12 @@ export function FlareBar({ socket, coords, onUserGesture }: FlareBarProps) {
 
   const disabledNoGps = !coords;
   const isSending = sendState.phase === "SENDING";
+
+  useEffect(() => {
+    if (coords) {
+      setGpsPromptHighlighted(false);
+    }
+  }, [coords]);
 
   return (
     <div className="space-y-2">
@@ -157,16 +174,23 @@ export function FlareBar({ socket, coords, onUserGesture }: FlareBarProps) {
               <button
                 key={meta.type}
                 type="button"
-                disabled={disabledNoGps || isSending}
+                aria-disabled={disabledNoGps || isSending}
+                disabled={isSending}
                 onPointerDown={handleEmergencyHoldStart}
                 onPointerUp={handleEmergencyHoldCancel}
                 onPointerLeave={handleEmergencyHoldCancel}
                 onPointerCancel={handleEmergencyHoldCancel}
-                title="Press and hold 1.2s to send an Emergency Road Flare"
+                title={
+                  disabledNoGps
+                    ? "Share your location first to send a Road Flare"
+                    : "Press and hold 1.2s to send an Emergency Road Flare"
+                }
                 className={`relative min-h-[44px] shrink-0 select-none overflow-hidden rounded-xl border px-3 text-xs font-bold transition ${
-                  holdingEmergency
-                    ? "border-red-400 bg-red-600 text-white"
-                    : "border-red-500/60 bg-red-950/80 text-red-100 hover:bg-red-900/80"
+                  disabledNoGps
+                    ? "cursor-not-allowed border-red-900/50 bg-red-950/40 text-red-200/55"
+                    : holdingEmergency
+                      ? "border-red-400 bg-red-600 text-white"
+                      : "border-red-500/60 bg-red-950/80 text-red-100 hover:bg-red-900/80"
                 } disabled:cursor-not-allowed disabled:opacity-45`}
               >
                 <span className="relative z-10">
@@ -180,9 +204,20 @@ export function FlareBar({ socket, coords, onUserGesture }: FlareBarProps) {
             <button
               key={meta.type}
               type="button"
-              disabled={disabledNoGps || isSending}
-              onClick={() => triggerFlare(meta.type)}
-              className="min-h-[44px] shrink-0 rounded-xl border border-slate-700 bg-slate-950 px-3 text-xs font-semibold text-slate-100 transition hover:border-emerald-500/60 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-45"
+              aria-disabled={disabledNoGps || isSending}
+              disabled={isSending}
+              onClick={() => {
+                if (disabledNoGps) {
+                  setGpsPromptHighlighted(true);
+                  return;
+                }
+                triggerFlare(meta.type);
+              }}
+              className={`min-h-[44px] shrink-0 rounded-xl border px-3 text-xs font-semibold transition ${
+                disabledNoGps
+                  ? "cursor-not-allowed border-slate-800 bg-slate-950/50 text-slate-500"
+                  : "border-slate-700 bg-slate-950 text-slate-100 hover:border-emerald-500/60 hover:bg-slate-800"
+              } disabled:cursor-not-allowed disabled:opacity-45`}
             >
               {meta.icon} {meta.shortLabel}
             </button>
@@ -191,9 +226,24 @@ export function FlareBar({ socket, coords, onUserGesture }: FlareBarProps) {
       </div>
 
       {disabledNoGps ? (
-        <p className="text-[11px] text-slate-400">
-          Share your location first to drop a Road Flare at your position.
-        </p>
+        <div
+          className={`flex flex-wrap items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[11px] transition ${
+            gpsPromptHighlighted
+              ? "border border-amber-500/60 bg-amber-950/60 text-amber-100"
+              : "text-slate-400"
+          }`}
+        >
+          <span>Road Flares attach your map pin — tap Share My Location first to send a flare.</span>
+          {onRequestShareLocation ? (
+            <button
+              type="button"
+              onClick={onRequestShareLocation}
+              className="shrink-0 rounded-md border border-emerald-500/50 bg-emerald-950/70 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-900/70"
+            >
+              Enable GPS
+            </button>
+          ) : null}
+        </div>
       ) : null}
     </div>
   );

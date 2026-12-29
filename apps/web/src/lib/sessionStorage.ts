@@ -13,6 +13,8 @@ export interface StorageLike {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
   removeItem(key: string): void;
+  readonly length?: number;
+  key?(index: number): string | null;
 }
 
 export type PendingInvite =
@@ -29,6 +31,7 @@ const RoomSessionRecordSchema = z.object({
   participantId: z.string().uuid(),
   sessionToken: z.string().min(1),
   role: ParticipantRoleSchema,
+  title: z.string().max(120).optional(),
   inviteUrl: z.string().url().optional(),
   shortCode: z.string().length(6).nullable().optional(),
   lastSequence: z.number().int().nonnegative().default(0),
@@ -284,4 +287,120 @@ export function cleanupRoomClientState(
 
 export function canRoleShareLocation(role: ParticipantRole): boolean {
   return role === "CREATOR" || role === "TRAVELER";
+}
+
+/**
+ * Updates non-secret room display metadata (title, shortCode, expiresAt) in an existing
+ * saved localStorage session so Home's "Return to active trip" card stays fresh.
+ */
+export function updateRoomSessionMetadata(
+  roomId: string,
+  patch: { title?: string; shortCode?: string | null; expiresAt?: string },
+  storage: StorageLike | null = getDefaultLocalStorage()
+): void {
+  const existing = readRoomSession(roomId, storage);
+  if (!existing) return;
+  saveRoomSession(
+    {
+      ...existing,
+      ...(patch.title !== undefined ? { title: patch.title } : {}),
+      ...(patch.shortCode !== undefined ? { shortCode: patch.shortCode } : {}),
+      ...(patch.expiresAt !== undefined ? { expiresAt: patch.expiresAt } : {}),
+    },
+    storage
+  );
+}
+
+/**
+ * Scans localStorage (`rl:room:*`) for unexpired saved trip sessions.
+ * Automatically prunes corrupted or expired records via cleanupRoomClientState().
+ */
+export function listActiveRoomSessions(
+  nowMs: number = Date.now(),
+  localStore: StorageLike | null = getDefaultLocalStorage(),
+  sessionStore: StorageLike | null = getDefaultSessionStorage()
+): RoomSessionRecord[] {
+  if (!localStore || typeof localStore.length !== "number" || typeof localStore.key !== "function") {
+    return [];
+  }
+
+  const roomKeys: string[] = [];
+  try {
+    for (let i = 0; i < localStore.length; i += 1) {
+      const k = localStore.key(i);
+      if (k && k.startsWith(ROOM_SESSION_PREFIX)) {
+        roomKeys.push(k);
+      }
+    }
+  } catch {
+    return [];
+  }
+
+  const active: RoomSessionRecord[] = [];
+  for (const key of roomKeys) {
+    const roomIdFromKey = key.slice(ROOM_SESSION_PREFIX.length);
+    const record = readRoomSession(roomIdFromKey, localStore);
+    if (!record) {
+      cleanupRoomClientState(roomIdFromKey, localStore, sessionStore);
+      continue;
+    }
+    const expiresMs = Date.parse(record.expiresAt);
+    if (!Number.isFinite(expiresMs) || expiresMs <= nowMs) {
+      cleanupRoomClientState(record.roomId, localStore, sessionStore);
+      continue;
+    }
+    active.push(record);
+  }
+
+  return active.sort((a, b) => Date.parse(b.expiresAt) - Date.parse(a.expiresAt));
+}
+
+/**
+ * Detects whether an incoming /join invite corresponds to a room the browser already has an
+ * active saved session for — preventing duplicate participant rows without leaking roomId in preview.
+ */
+export function findMatchingActiveRoomSession(
+  sessions: readonly RoomSessionRecord[],
+  pendingInvite: PendingInvite | null,
+  preview: { title: string; expiresAt: string } | null
+): RoomSessionRecord | null {
+  if (sessions.length === 0) return null;
+
+  if (pendingInvite?.kind === "code") {
+    const normalized = normalizeShortCodeInput(pendingInvite.value);
+    const byCode = sessions.find(
+      (s) => typeof s.shortCode === "string" && normalizeShortCodeInput(s.shortCode) === normalized
+    );
+    if (byCode) return byCode;
+  }
+
+  if (pendingInvite?.kind === "token") {
+    const byToken = sessions.find((s) => {
+      if (!s.inviteUrl) return false;
+      try {
+        const parsed = new URL(s.inviteUrl);
+        const frag = parseInviteFragment(parsed.hash);
+        return frag?.kind === "token" && frag.value === pendingInvite.value;
+      } catch {
+        return false;
+      }
+    });
+    if (byToken) return byToken;
+  }
+
+  if (preview) {
+    const previewExpiresMs = Date.parse(preview.expiresAt);
+    const byTitleAndExpiry = sessions.find((s) => {
+      const sameExpiry =
+        Number.isFinite(previewExpiresMs) && Date.parse(s.expiresAt) === previewExpiresMs;
+      if (!sameExpiry) return false;
+      if (s.title) {
+        return s.title === preview.title;
+      }
+      return true;
+    });
+    if (byTitleAndExpiry) return byTitleAndExpiry;
+  }
+
+  return null;
 }

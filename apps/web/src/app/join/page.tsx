@@ -11,19 +11,25 @@ import {
 import type { z } from "zod";
 import {
   ApiClientError,
+  getTripState,
   joinTrip,
   mapErrorToUiState,
   previewTrip,
   type UiErrorState,
 } from "@/lib/apiClient";
+import { detectInAppWebview } from "@/lib/geoTracker";
 import {
+  cleanupRoomClientState,
   clearPendingInvite,
+  findMatchingActiveRoomSession,
+  listActiveRoomSessions,
   normalizeShortCodeInput,
   parseInviteFragment,
   readPendingInvite,
   savePendingInvite,
   saveRoomSession,
   type PendingInvite,
+  type RoomSessionRecord,
 } from "@/lib/sessionStorage";
 
 type PreviewData = z.infer<typeof PreviewTripResponseSchema>;
@@ -46,6 +52,9 @@ export default function JoinPage() {
   const [initializing, setInitializing] = useState(true);
   const [preview, setPreview] = useState<PreviewData | null>(null);
   const [previewError, setPreviewError] = useState<UiErrorState | null>(null);
+  const [existingRoomSession, setExistingRoomSession] = useState<RoomSessionRecord | null>(null);
+  const [inAppBrowser, setInAppBrowser] = useState<string | null>(null);
+  const [copiedInviteLink, setCopiedInviteLink] = useState(false);
 
   // Manual code entry fallback when no valid invite is present
   const [manualCode, setManualCode] = useState("");
@@ -63,11 +72,29 @@ export default function JoinPage() {
   const loadPreview = useCallback(async (invite: PendingInvite) => {
     setPreview(null);
     setPreviewError(null);
+    setExistingRoomSession(null);
     try {
       const data = await previewTrip(
         invite.kind === "token" ? { inviteToken: invite.value } : { shortCode: invite.value }
       );
       setPreview(data);
+
+      // Duplicate-join guard: check whether this device already holds an active session for this room.
+      const savedSessions = listActiveRoomSessions();
+      const matched = findMatchingActiveRoomSession(savedSessions, invite, data);
+      if (matched) {
+        try {
+          await getTripState(matched.roomId, matched.sessionToken);
+          setExistingRoomSession(matched);
+        } catch (stateErr) {
+          if (stateErr instanceof ApiClientError && mapErrorToUiState(stateErr.code).clearSession) {
+            cleanupRoomClientState(matched.roomId);
+          } else {
+            // Keep match visible on transient network errors so user can still return.
+            setExistingRoomSession(matched);
+          }
+        }
+      }
     } catch (err) {
       if (err instanceof ApiClientError) {
         setPreviewError(mapErrorToUiState(err.code));
@@ -81,6 +108,8 @@ export default function JoinPage() {
 
   // Read #t= or #c= once from hash, strip immediately with history.replaceState, and hold in sessionStorage.
   useEffect(() => {
+    setInAppBrowser(detectInAppWebview(navigator.userAgent));
+
     const hashInvite = parseInviteFragment(window.location.hash);
     const searchParams = new URLSearchParams(window.location.search);
     const hasUnsafeQueryParam = searchParams.has("t") || searchParams.has("c");
@@ -102,6 +131,19 @@ export default function JoinPage() {
       setInitializing(false);
     }
   }, [loadPreview]);
+
+  async function handleCopyLinkForBrowser() {
+    const shareUrl = pendingInvite
+      ? `${window.location.origin}/join#${pendingInvite.kind === "token" ? "t" : "c"}=${encodeURIComponent(pendingInvite.value)}`
+      : window.location.href;
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setCopiedInviteLink(true);
+      setTimeout(() => setCopiedInviteLink(false), 2500);
+    } catch {
+      // Ignore clipboard failures in restricted webviews.
+    }
+  }
 
   function handleManualCodeSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -169,11 +211,14 @@ export default function JoinPage() {
         participantId: response.participantId,
         sessionToken: response.sessionToken,
         role: selfMember?.role ?? requestedRole,
+        title: response.snapshot.title,
+        shortCode: pendingInvite.kind === "code" ? pendingInvite.value : undefined,
         lastSequence: 0,
         expiresAt: response.snapshot.expiresAt,
       });
 
-      router.push(`/trip/${response.roomId}`);
+      // Replace /join in history so browser Back returns cleanly to / instead of an empty /join screen.
+      router.replace(`/trip/${response.roomId}`);
     } catch (err) {
       if (err instanceof ApiClientError) {
         setJoinError(mapErrorToUiState(err.code));
@@ -270,6 +315,23 @@ export default function JoinPage() {
 
   return (
     <main className="mx-auto flex min-h-dvh max-w-md flex-col justify-center gap-4 px-4 py-8">
+      {/* In-app browser warning before joining (WhatsApp/Instagram/Facebook/LINE) */}
+      {inAppBrowser ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-700/60 bg-amber-950/70 px-4 py-3 text-xs text-amber-100 shadow">
+          <span>
+            Opened in <strong>{inAppBrowser}</strong>. Open in Chrome or Safari for reliable live
+            GPS.
+          </span>
+          <button
+            type="button"
+            onClick={() => void handleCopyLinkForBrowser()}
+            className="min-h-[36px] rounded-lg border border-amber-400/50 bg-amber-900/60 px-3 text-[11px] font-semibold text-amber-100 hover:bg-amber-800/70"
+          >
+            {copiedInviteLink ? "Copied!" : "Copy link"}
+          </button>
+        </div>
+      ) : null}
+
       <div className="rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-xl">
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs font-semibold uppercase tracking-wider text-emerald-400">
@@ -284,6 +346,28 @@ export default function JoinPage() {
         <p className="mt-1 text-xs text-slate-400">
           Temporary room · Auto-expires around <strong className="text-slate-200">{expiresFormatted}</strong>
         </p>
+
+        {/* Duplicate-join guard: offer direct return instead of creating a second participant row */}
+        {existingRoomSession ? (
+          <div className="mt-4 rounded-xl border border-emerald-500/60 bg-emerald-950/45 p-3.5 text-xs text-emerald-100">
+            <div className="font-semibold text-emerald-200">
+              You&apos;re already in this trip ({existingRoomSession.role})
+            </div>
+            <p className="mt-1 text-emerald-100/90">
+              Return to your existing map session instead of joining a second time.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                clearPendingInvite();
+                router.replace(`/trip/${existingRoomSession.roomId}`);
+              }}
+              className="mt-3 min-h-[48px] w-full rounded-xl bg-emerald-600 px-4 text-sm font-semibold text-white hover:bg-emerald-500"
+            >
+              You&apos;re already in this trip — Return to map
+            </button>
+          </div>
+        ) : null}
 
         <div className="mt-4 rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-xs text-slate-300">
           <div className="font-semibold text-slate-100">Location &amp; Privacy Disclosure</div>

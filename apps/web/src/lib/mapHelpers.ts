@@ -1,5 +1,6 @@
 import {
   classifyFreshness,
+  haversineMeters,
   isPositionStale,
   type FreshnessState,
 } from "@rastalive/contracts";
@@ -90,4 +91,115 @@ export function formatDirectDistance(meters: number): string {
     return `${Math.round(meters)} m direct`;
   }
   return `${(meters / 1000).toFixed(1)} km direct`;
+}
+
+export interface DualAgeBadgeView {
+  tone: "live" | "warn" | "stale";
+  primaryLabel: string;
+  secondaryLabel: string | null;
+}
+
+/**
+ * Formats dual-age status (receivedAt connection age vs capturedAt GPS age) cleanly without
+ * showing competing green LIVE + red GPS-stale pills side by side.
+ */
+export function formatDualAgeBadge(ages: DualAgeStatus): DualAgeBadgeView {
+  const connSec = Math.round(ages.connectionAgeSec);
+  const posSec = Math.round(ages.positionAgeSec);
+
+  if (ages.positionStale) {
+    if (ages.freshness === "LIVE") {
+      return {
+        tone: "warn",
+        primaryLabel: `Connected (${connSec}s) · GPS paused ${posSec}s`,
+        secondaryLabel: null,
+      };
+    }
+    return {
+      tone: "stale",
+      primaryLabel: `${ages.freshness === "WEAK_SIGNAL" ? "Weak signal" : "Stale"} (${connSec}s) · GPS paused ${posSec}s`,
+      secondaryLabel: null,
+    };
+  }
+
+  if (ages.freshness === "LIVE") {
+    return {
+      tone: "live",
+      primaryLabel: `LIVE (${connSec}s)`,
+      secondaryLabel: `Fix ${posSec}s ago`,
+    };
+  }
+
+  if (ages.freshness === "WEAK_SIGNAL") {
+    return {
+      tone: "warn",
+      primaryLabel: `WEAK_SIGNAL (${connSec}s)`,
+      secondaryLabel: `Fix ${posSec}s ago`,
+    };
+  }
+
+  return {
+    tone: "stale",
+    primaryLabel: `STALE (${connSec}s)`,
+    secondaryLabel: `Fix ${posSec}s ago`,
+  };
+}
+
+export interface CarDistanceCallout {
+  hasDistance: boolean;
+  distanceText: string;
+  meters: number | null;
+}
+
+/**
+ * Formats the map callout distance between a tapped car and the reference participant
+ * (defaulting to the local device when it has a GPS fix).
+ */
+export function formatCarDistanceCallout(params: {
+  targetLocation: LatLngPoint | null;
+  referenceLocation: LatLngPoint | null;
+  referenceLabel: string;
+  isReferenceSelf: boolean;
+  isTargetSelf: boolean;
+}): CarDistanceCallout {
+  if (params.isTargetSelf) {
+    return {
+      hasDistance: false,
+      distanceText: params.targetLocation
+        ? "Your live location (distance reference)"
+        : "Share your location to measure distance",
+      meters: null,
+    };
+  }
+
+  if (!params.referenceLocation) {
+    return {
+      hasDistance: false,
+      distanceText: "Share your location to measure distance",
+      meters: null,
+    };
+  }
+
+  if (!params.targetLocation) {
+    return {
+      hasDistance: false,
+      distanceText: "Waiting for this car's GPS fix",
+      meters: null,
+    };
+  }
+
+  const meters = haversineMeters(
+    params.referenceLocation.lat,
+    params.referenceLocation.lng,
+    params.targetLocation.lat,
+    params.targetLocation.lng
+  );
+  const formatted = formatDirectDistance(meters);
+  return {
+    hasDistance: true,
+    distanceText: params.isReferenceSelf
+      ? `${formatted} from you`
+      : `${formatted} from ${params.referenceLabel}`,
+    meters,
+  };
 }

@@ -7,18 +7,19 @@ import {
   Map as MapLibreMap,
   Marker,
   setWorkerUrl,
+  type GeoJSONSource,
 } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import {
   classifyAccuracy,
-  haversineMeters,
   type ParticipantDto,
   type RoadFlareDto,
 } from "@rastalive/contracts";
 import { getFlareMeta } from "@/lib/flareHelpers";
 import {
   computeDualAges,
-  formatDirectDistance,
+  formatCarDistanceCallout,
+  formatDualAgeBadge,
   interpolateLatLng,
   shouldShowHeading,
   type DualAgeStatus,
@@ -28,6 +29,8 @@ import {
 const DEFAULT_CENTER: [number, number] = [74.27, 31.49];
 const DEFAULT_ZOOM = 11;
 const GLIDE_DURATION_MS = 2800;
+const DISTANCE_LINE_SOURCE_ID = "dekhorasta-distance-line-src";
+const DISTANCE_LINE_LAYER_ID = "dekhorasta-distance-line-layer";
 
 export interface MapDestination {
   label: string;
@@ -40,13 +43,17 @@ export interface LiveTripMapProps {
   nowMs: number;
   serverOffsetMs: number;
   styleUrl: string;
+  currentParticipantId?: string | null;
   referenceParticipantId?: string | null;
+  selectedParticipantId?: string | null;
+  onSelectParticipant?: (participantId: string | null) => void;
   destination?: MapDestination | null;
   activeFlares?: RoadFlareDto[];
 }
 
 interface MarkerAnimState {
   marker: Marker;
+  rootEl: HTMLDivElement;
   dotEl: HTMLDivElement;
   arrowEl: HTMLDivElement;
   labelEl: HTMLDivElement;
@@ -71,7 +78,10 @@ function freshnessColorClass(ages: DualAgeStatus): string {
   return "#10b981";
 }
 
-function createMarkerElements(displayName: string): {
+function createMarkerElements(
+  displayName: string,
+  onTap: () => void
+): {
   rootEl: HTMLDivElement;
   dotEl: HTMLDivElement;
   arrowEl: HTMLDivElement;
@@ -79,15 +89,32 @@ function createMarkerElements(displayName: string): {
   staleTagEl: HTMLSpanElement;
 } {
   const rootEl = document.createElement("div");
+  rootEl.setAttribute("role", "button");
+  rootEl.setAttribute("tabindex", "0");
+  rootEl.setAttribute("aria-label", `Select ${displayName} on map`);
   rootEl.style.display = "flex";
   rootEl.style.flexDirection = "column";
   rootEl.style.alignItems = "center";
-  rootEl.style.pointerEvents = "none";
+  rootEl.style.pointerEvents = "auto";
+  rootEl.style.cursor = "pointer";
+  rootEl.style.padding = "4px";
+
+  rootEl.addEventListener("click", (event) => {
+    event.stopPropagation();
+    onTap();
+  });
+  rootEl.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      event.stopPropagation();
+      onTap();
+    }
+  });
 
   const iconWrap = document.createElement("div");
   iconWrap.style.position = "relative";
-  iconWrap.style.width = "28px";
-  iconWrap.style.height = "28px";
+  iconWrap.style.width = "30px";
+  iconWrap.style.height = "30px";
   iconWrap.style.display = "flex";
   iconWrap.style.alignItems = "center";
   iconWrap.style.justifyContent = "center";
@@ -102,21 +129,22 @@ function createMarkerElements(displayName: string): {
     '<svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M6 0L11 10H1L6 0Z" fill="#f8fafc" stroke="#0f172a" stroke-width="1.2"/></svg>';
 
   const dotEl = document.createElement("div");
-  dotEl.style.width = "14px";
-  dotEl.style.height = "14px";
+  dotEl.style.width = "16px";
+  dotEl.style.height = "16px";
   dotEl.style.borderRadius = "9999px";
-  dotEl.style.border = "2px solid #ffffff";
+  dotEl.style.border = "2.5px solid #ffffff";
   dotEl.style.boxShadow = "0 1px 6px rgba(0, 0, 0, 0.45)";
   dotEl.style.backgroundColor = "#10b981";
+  dotEl.style.transition = "box-shadow 150ms ease, transform 150ms ease";
 
   iconWrap.appendChild(arrowEl);
   iconWrap.appendChild(dotEl);
 
   const labelEl = document.createElement("div");
   labelEl.style.marginTop = "2px";
-  labelEl.style.padding = "2px 6px";
+  labelEl.style.padding = "2px 7px";
   labelEl.style.borderRadius = "9999px";
-  labelEl.style.backgroundColor = "rgba(15, 23, 42, 0.88)";
+  labelEl.style.backgroundColor = "rgba(15, 23, 42, 0.90)";
   labelEl.style.color = "#f8fafc";
   labelEl.style.fontSize = "11px";
   labelEl.style.fontWeight = "600";
@@ -143,23 +171,59 @@ function createMarkerElements(displayName: string): {
   return { rootEl, dotEl, arrowEl, labelEl, staleTagEl };
 }
 
+function emptyLineGeoJson() {
+  return {
+    type: "FeatureCollection" as const,
+    features: [],
+  };
+}
+
+function pairLineGeoJson(a: LatLngPoint, b: LatLngPoint) {
+  return {
+    type: "FeatureCollection" as const,
+    features: [
+      {
+        type: "Feature" as const,
+        properties: {},
+        geometry: {
+          type: "LineString" as const,
+          coordinates: [
+            [a.lng, a.lat],
+            [b.lng, b.lat],
+          ],
+        },
+      },
+    ],
+  };
+}
+
 export function LiveTripMap({
   participants,
   nowMs,
   serverOffsetMs,
   styleUrl,
-  referenceParticipantId,
+  currentParticipantId = null,
+  referenceParticipantId = null,
+  selectedParticipantId = null,
+  onSelectParticipant,
   destination,
   activeFlares,
 }: LiveTripMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
+  const styleLoadedRef = useRef(false);
   const markersRef = useRef<Map<string, MarkerAnimState>>(new Map());
   const destMarkerRef = useRef<Marker | null>(null);
   const flareMarkersRef = useRef<Map<string, Marker>>(new Map());
   const rafIdRef = useRef<number | null>(null);
   const hasAutoFittedRef = useRef(false);
+  const onSelectRef = useRef(onSelectParticipant);
+  onSelectRef.current = onSelectParticipant;
+  const selectedIdRef = useRef(selectedParticipantId);
+  selectedIdRef.current = selectedParticipantId;
+
   const [mapUnavailableReason, setMapUnavailableReason] = useState<string | null>(null);
+  const [styleVersion, setStyleVersion] = useState(0);
 
   const stopAnimationLoop = useCallback(() => {
     if (rafIdRef.current !== null) {
@@ -207,6 +271,7 @@ export function LiveTripMap({
 
     let disposed = false;
     hasAutoFittedRef.current = false;
+    styleLoadedRef.current = false;
 
     try {
       const workerUrl = new URL(
@@ -224,6 +289,46 @@ export function LiveTripMap({
       });
 
       mapRef.current = map;
+
+      map.on("load", () => {
+        if (disposed) return;
+        styleLoadedRef.current = true;
+        try {
+          if (!map.getSource(DISTANCE_LINE_SOURCE_ID)) {
+            map.addSource(DISTANCE_LINE_SOURCE_ID, {
+              type: "geojson",
+              data: emptyLineGeoJson(),
+            });
+          }
+          if (!map.getLayer(DISTANCE_LINE_LAYER_ID)) {
+            map.addLayer({
+              id: DISTANCE_LINE_LAYER_ID,
+              type: "line",
+              source: DISTANCE_LINE_SOURCE_ID,
+              layout: {
+                "line-cap": "round",
+                "line-join": "round",
+              },
+              paint: {
+                "line-color": "#34d399",
+                "line-width": 2.5,
+                "line-opacity": 0.85,
+                "line-dasharray": [3, 3],
+              },
+            });
+          }
+          setStyleVersion((v) => v + 1);
+        } catch {
+          // Ignore if style was torn down during React Strict Mode double-mount.
+        }
+      });
+
+      map.on("click", () => {
+        if (disposed) return;
+        if (selectedIdRef.current) {
+          onSelectRef.current?.(null);
+        }
+      });
 
       map.on("error", (event) => {
         if (disposed) return;
@@ -245,6 +350,7 @@ export function LiveTripMap({
 
     return () => {
       disposed = true;
+      styleLoadedRef.current = false;
       stopAnimationLoop();
       for (const state of markers.values()) {
         state.marker.remove();
@@ -361,7 +467,29 @@ export function LiveTripMap({
     }
   }, [activeFlares, mapUnavailableReason]);
 
-  // Imperatively sync markers, glide animations, heading arrows, and dual-age badges.
+  // Resolve active reference participant: defaults to local user when they have a valid GPS fix.
+  const referenceParticipant = useMemo(() => {
+    if (referenceParticipantId) {
+      const explicit = participants.find(
+        (p) => p.id === referenceParticipantId && p.location !== null
+      );
+      if (explicit) return explicit;
+    }
+    if (currentParticipantId) {
+      const selfEntry = participants.find(
+        (p) => p.id === currentParticipantId && p.location !== null
+      );
+      if (selfEntry) return selfEntry;
+    }
+    return null;
+  }, [participants, referenceParticipantId, currentParticipantId]);
+
+  const selectedParticipant = useMemo(() => {
+    if (!selectedParticipantId) return null;
+    return participants.find((p) => p.id === selectedParticipantId) ?? null;
+  }, [participants, selectedParticipantId]);
+
+  // Imperatively sync markers, glide animations, selection rings, heading arrows, and dual-age badges.
   useEffect(() => {
     const map = mapRef.current;
     if (!map || mapUnavailableReason) return;
@@ -372,7 +500,7 @@ export function LiveTripMap({
 
     for (const participant of participants) {
       const loc = participant.location;
-      if (!loc) continue;
+      if (!loc || !Number.isFinite(loc.lat) || !Number.isFinite(loc.lng)) continue;
 
       activeIds.add(participant.id);
       locationsForFit.push({ lat: loc.lat, lng: loc.lng });
@@ -382,11 +510,17 @@ export function LiveTripMap({
         !ages.positionStale &&
         ages.freshness !== "STALE" &&
         shouldShowHeading(loc.speedMps, loc.headingDeg);
+      const isSelected = selectedParticipantId === participant.id;
+      const isSelf = currentParticipantId === participant.id;
+      const displayLabel = isSelf ? `${participant.displayName} (You)` : participant.displayName;
 
       let state = markersRef.current.get(participant.id);
 
       if (!state) {
-        const els = createMarkerElements(participant.displayName);
+        const pid = participant.id;
+        const els = createMarkerElements(displayLabel, () => {
+          onSelectRef.current?.(selectedIdRef.current === pid ? null : pid);
+        });
         const initialPos: LatLngPoint = { lat: loc.lat, lng: loc.lng };
         const marker = new Marker({ element: els.rootEl, anchor: "center" })
           .setLngLat([initialPos.lng, initialPos.lat])
@@ -394,6 +528,7 @@ export function LiveTripMap({
 
         state = {
           marker,
+          rootEl: els.rootEl,
           dotEl: els.dotEl,
           arrowEl: els.arrowEl,
           labelEl: els.labelEl,
@@ -409,7 +544,7 @@ export function LiveTripMap({
         };
         markersRef.current.set(participant.id, state);
       } else {
-        state.labelEl.textContent = participant.displayName;
+        state.labelEl.textContent = displayLabel;
         const coordsChanged = loc.lat !== state.lastLat || loc.lng !== state.lastLng;
 
         if (ages.positionStale || ages.freshness === "STALE") {
@@ -432,6 +567,14 @@ export function LiveTripMap({
       }
 
       state.dotEl.style.backgroundColor = freshnessColorClass(ages);
+      state.dotEl.style.boxShadow = isSelected
+        ? "0 0 0 5px rgba(56, 189, 248, 0.7), 0 2px 8px rgba(0, 0, 0, 0.55)"
+        : "0 1px 6px rgba(0, 0, 0, 0.45)";
+      state.dotEl.style.transform = isSelected ? "scale(1.18)" : "scale(1)";
+      state.labelEl.style.border = isSelected
+        ? "1.5px solid #38bdf8"
+        : "1px solid rgba(148, 163, 184, 0.25)";
+      state.rootEl.style.zIndex = isSelected ? "20" : isSelf ? "10" : "5";
       state.staleTagEl.style.display = ages.positionStale ? "inline-block" : "none";
 
       if (showArrow && typeof loc.headingDeg === "number") {
@@ -458,7 +601,7 @@ export function LiveTripMap({
       ensureAnimationLoop();
     }
 
-    if (destination) {
+    if (destination && Number.isFinite(destination.lat) && Number.isFinite(destination.lng)) {
       locationsForFit.push({ lat: destination.lat, lng: destination.lng });
     }
 
@@ -478,40 +621,98 @@ export function LiveTripMap({
         map.fitBounds(bounds, { padding: 64, maxZoom: 15, duration: 500 });
       }
     }
-  }, [participants, nowMs, serverOffsetMs, mapUnavailableReason, ensureAnimationLoop, destination]);
+  }, [
+    participants,
+    nowMs,
+    serverOffsetMs,
+    mapUnavailableReason,
+    ensureAnimationLoop,
+    destination,
+    selectedParticipantId,
+    currentParticipantId,
+  ]);
+
+  // Update subtle dashed direct-distance line between reference car and selected car.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !styleLoadedRef.current || mapUnavailableReason) return;
+
+    const source = map.getSource(DISTANCE_LINE_SOURCE_ID) as GeoJSONSource | undefined;
+    if (!source) return;
+
+    if (
+      selectedParticipant?.location &&
+      referenceParticipant?.location &&
+      selectedParticipant.id !== referenceParticipant.id
+    ) {
+      source.setData(
+        pairLineGeoJson(
+          { lat: referenceParticipant.location.lat, lng: referenceParticipant.location.lng },
+          { lat: selectedParticipant.location.lat, lng: selectedParticipant.location.lng }
+        )
+      );
+    } else {
+      source.setData(emptyLineGeoJson());
+    }
+  }, [selectedParticipant, referenceParticipant, mapUnavailableReason, styleVersion]);
+
+  const mapPoints = useMemo(() => {
+    const pts: LatLngPoint[] = participants
+      .map((p) => p.location)
+      .filter(
+        (loc): loc is NonNullable<ParticipantDto["location"]> =>
+          loc !== null && Number.isFinite(loc.lat) && Number.isFinite(loc.lng)
+      )
+      .map((loc) => ({ lat: loc.lat, lng: loc.lng }));
+    if (destination && Number.isFinite(destination.lat) && Number.isFinite(destination.lng)) {
+      pts.push({ lat: destination.lat, lng: destination.lng });
+    }
+    return pts;
+  }, [participants, destination]);
 
   const handleRecenter = useCallback(() => {
     const map = mapRef.current;
-    if (!map) return;
-    const pts: LatLngPoint[] = participants
-      .map((p) => p.location)
-      .filter((loc): loc is NonNullable<ParticipantDto["location"]> => loc !== null)
-      .map((loc) => ({ lat: loc.lat, lng: loc.lng }));
-    if (destination) {
-      pts.push({ lat: destination.lat, lng: destination.lng });
-    }
-    if (pts.length === 0) return;
-    if (pts.length === 1) {
-      const only = pts[0];
+    if (!map || mapPoints.length === 0) return;
+    if (mapPoints.length === 1) {
+      const only = mapPoints[0];
       if (only) {
         map.easeTo({ center: [only.lng, only.lat], zoom: 14, duration: 400 });
       }
       return;
     }
     const bounds = new LngLatBounds();
-    for (const pt of pts) {
+    for (const pt of mapPoints) {
       bounds.extend([pt.lng, pt.lat]);
     }
     map.fitBounds(bounds, { padding: 64, maxZoom: 15, duration: 400 });
-  }, [participants, destination]);
+  }, [mapPoints]);
 
-  const referenceLocation = useMemo(() => {
-    if (referenceParticipantId) {
-      const match = participants.find((p) => p.id === referenceParticipantId);
-      if (match?.location) return match.location;
-    }
-    return participants.find((p) => p.location !== null)?.location ?? null;
-  }, [participants, referenceParticipantId]);
+  const selectedCallout = useMemo(() => {
+    if (!selectedParticipant) return null;
+    const isTargetSelf = selectedParticipant.id === currentParticipantId;
+    const isReferenceSelf = referenceParticipant?.id === currentParticipantId;
+    const callout = formatCarDistanceCallout({
+      targetLocation: selectedParticipant.location
+        ? { lat: selectedParticipant.location.lat, lng: selectedParticipant.location.lng }
+        : null,
+      referenceLocation: referenceParticipant?.location
+        ? { lat: referenceParticipant.location.lat, lng: referenceParticipant.location.lng }
+        : null,
+      referenceLabel: referenceParticipant?.displayName ?? "Reference",
+      isReferenceSelf,
+      isTargetSelf,
+    });
+    const ages = selectedParticipant.location
+      ? computeDualAges(selectedParticipant.location, nowMs, serverOffsetMs)
+      : null;
+    const badge = ages ? formatDualAgeBadge(ages) : null;
+    return {
+      participant: selectedParticipant,
+      callout,
+      badge,
+      isTargetSelf,
+    };
+  }, [selectedParticipant, referenceParticipant, currentParticipantId, nowMs, serverOffsetMs]);
 
   if (mapUnavailableReason) {
     return (
@@ -526,32 +727,43 @@ export function LiveTripMap({
             {participants.map((p) => {
               const loc = p.location;
               const ages = loc ? computeDualAges(loc, nowMs, serverOffsetMs) : null;
+              const badge = ages ? formatDualAgeBadge(ages) : null;
               const accTier = loc ? classifyAccuracy(loc.accuracyM, false) : null;
-              const directDist =
-                loc && referenceLocation && p.id !== referenceLocation.participantId
-                  ? formatDirectDistance(
-                      haversineMeters(
-                        referenceLocation.lat,
-                        referenceLocation.lng,
-                        loc.lat,
-                        loc.lng
-                      )
-                    )
-                  : null;
+              const callout = formatCarDistanceCallout({
+                targetLocation: loc ? { lat: loc.lat, lng: loc.lng } : null,
+                referenceLocation: referenceParticipant?.location
+                  ? {
+                      lat: referenceParticipant.location.lat,
+                      lng: referenceParticipant.location.lng,
+                    }
+                  : null,
+                referenceLabel: referenceParticipant?.displayName ?? "Reference",
+                isReferenceSelf: referenceParticipant?.id === currentParticipantId,
+                isTargetSelf: p.id === currentParticipantId,
+              });
               return (
                 <li
                   key={p.id}
-                  className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2 text-xs"
+                  onClick={() =>
+                    onSelectParticipant?.(selectedParticipantId === p.id ? null : p.id)
+                  }
+                  className={`flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
+                    selectedParticipantId === p.id
+                      ? "border-sky-500/70 bg-slate-950"
+                      : "border-slate-800 bg-slate-950/70"
+                  }`}
                 >
                   <div>
-                    <div className="font-semibold text-slate-100">{p.displayName}</div>
+                    <div className="font-semibold text-slate-100">
+                      {p.displayName}
+                      {p.id === currentParticipantId ? " (You)" : ""}
+                    </div>
                     <div className="text-slate-400">
-                      {loc && ages ? (
+                      {badge ? (
                         <>
-                          {ages.freshness} ({Math.round(ages.connectionAgeSec)}s)
-                          {ages.positionStale ? " · GPS not updating" : ""}
+                          {badge.primaryLabel}
                           {accTier === "APPROXIMATE" || accTier === "DEGRADED"
-                            ? ` · ${accTier.toLowerCase()} (±${Math.round(loc.accuracyM)}m)`
+                            ? ` · ${accTier.toLowerCase()} (±${Math.round(loc!.accuracyM)}m)`
                             : ""}
                         </>
                       ) : (
@@ -559,9 +771,9 @@ export function LiveTripMap({
                       )}
                     </div>
                   </div>
-                  {directDist ? (
-                    <span className="font-mono text-slate-300">{directDist}</span>
-                  ) : null}
+                  <span className="text-right font-mono text-[11px] text-slate-300">
+                    {callout.distanceText}
+                  </span>
                 </li>
               );
             })}
@@ -574,10 +786,51 @@ export function LiveTripMap({
   return (
     <div className="relative h-full w-full">
       <div ref={containerRef} className="h-full w-full" aria-label="Live convoy map" />
+
+      {/* Selected Car Direct-Distance Callout */}
+      {selectedCallout ? (
+        <div
+          role="region"
+          aria-label="Selected vehicle distance"
+          className="absolute left-3 top-3 z-20 max-w-[270px] rounded-xl border border-sky-500/60 bg-slate-950/92 px-3 py-2.5 text-xs shadow-xl backdrop-blur-xs"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="truncate font-semibold text-slate-50">
+                {selectedCallout.participant.displayName}
+                {selectedCallout.isTargetSelf ? " (You)" : ""}
+              </div>
+              <div
+                className={`mt-0.5 font-medium ${
+                  selectedCallout.callout.hasDistance ? "text-emerald-300" : "text-amber-200"
+                }`}
+              >
+                {selectedCallout.callout.distanceText}
+              </div>
+              {selectedCallout.badge ? (
+                <div className="mt-1 text-[11px] text-slate-400">
+                  {selectedCallout.badge.primaryLabel}
+                </div>
+              ) : null}
+            </div>
+            <button
+              type="button"
+              aria-label="Close distance callout"
+              onClick={() => onSelectParticipant?.(null)}
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-slate-700 text-slate-300 hover:bg-slate-800"
+            >
+              ×
+            </button>
+          </div>
+        </div>
+      ) : null}
+
       <button
         type="button"
+        disabled={mapPoints.length === 0}
         onClick={handleRecenter}
-        className="absolute right-3 top-3 z-10 rounded-md border border-slate-700 bg-slate-900/90 px-3 py-1.5 text-xs font-medium text-slate-100 shadow hover:bg-slate-800"
+        title={mapPoints.length === 0 ? "No active pins to recenter yet" : "Fit all active cars"}
+        className="absolute right-3 top-3 z-10 min-h-[38px] rounded-lg border border-slate-700 bg-slate-900/90 px-3 py-1.5 text-xs font-medium text-slate-100 shadow hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-45"
       >
         Recenter
       </button>

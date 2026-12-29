@@ -140,9 +140,14 @@ export function ShareInviteModal({
               </button>
             </div>
           ) : (
-            <div className="rounded-xl border border-amber-500/30 bg-amber-950/30 p-3 text-xs text-amber-200">
-              Your private invite link is stored only on this device for privacy. Share the
-              6-character code above, or create a fresh trip if the link was cleared.
+            <div className="rounded-xl border border-amber-500/35 bg-amber-950/35 p-3.5 text-xs text-amber-100">
+              <div className="font-semibold text-amber-200">Private link cleared from this tab</div>
+              <p className="mt-1 leading-relaxed text-amber-100/90">
+                For privacy, the one-time <code className="text-amber-200">#t=</code> invite URL is
+                not stored in the database. Share the 6-character join code above, or tap{" "}
+                <strong className="text-amber-50">Rotate Link &amp; Code</strong> below to mint a
+                fresh private link and scannable QR code.
+              </p>
             </div>
           )}
 

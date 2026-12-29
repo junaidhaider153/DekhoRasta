@@ -146,6 +146,14 @@ test("runs full CONVOY create -> #t= join -> mocked GPS sync -> Road Flare -> Ki
     await expect(creatorTray.getByText(/1\.0 km direct/)).toBeVisible();
     await expect(travelerTray.getByText(/1\.0 km direct/)).toBeVisible();
 
+    // Tap Traveler Car card -> verify synced map callout displays "1.0 km direct from you" and dismisses cleanly.
+    await creatorTray.getByRole("button", { name: /Traveler Car/ }).click();
+    const callout = creatorPage.getByRole("region", { name: "Selected vehicle distance" });
+    await expect(callout).toBeVisible();
+    await expect(callout).toContainText("1.0 km direct from you");
+    await callout.getByRole("button", { name: "Close distance callout" }).click();
+    await expect(callout).toBeHidden();
+
     // Verify live_locations persisted both rows in Postgres.
     const pool = getDbPool();
     await expect

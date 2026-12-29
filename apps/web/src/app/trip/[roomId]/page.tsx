@@ -52,14 +52,16 @@ import {
   type GeoTrackerStatus,
   type LocationUpdatePayload,
 } from "@/lib/geoTracker";
-import { computeDualAges, formatDirectDistance } from "@/lib/mapHelpers";
+import { computeDualAges, formatDirectDistance, formatDualAgeBadge } from "@/lib/mapHelpers";
 import {
   canRoleShareLocation,
   cleanupRoomClientState,
   normalizeShortCodeInput,
   readCreatorInviteCache,
   readRoomSession,
+  roomSessionStorageKey,
   updateCreatorInviteSession,
+  updateRoomSessionMetadata,
   updateRoomSessionSequence,
   type RoomSessionRecord,
 } from "@/lib/sessionStorage";
@@ -103,8 +105,10 @@ export default function TripRoomPage() {
   const [participantsById, setParticipantsById] = useState<Record<string, ParticipantDto>>({});
   const [flaresById, setFlaresById] = useState<Record<string, RoadFlareDto>>({});
   const [viewerCount, setViewerCount] = useState(0);
-  const [referenceParticipantId, setReferenceParticipantId] = useState<string | null>(null);
+  const [selectedParticipantId, setSelectedParticipantId] = useState<string | null>(null);
   const [activeSocket, setActiveSocket] = useState<Socket | null>(null);
+  const [copiedShortCode, setCopiedShortCode] = useState(false);
+  const [permissionChecking, setPermissionChecking] = useState(false);
 
   const [connectionBadge, setConnectionBadge] = useState<ConnectionBadge>("CONNECTING");
   const [terminalError, setTerminalError] = useState<UiErrorState | null>(null);
@@ -170,6 +174,83 @@ export default function TripRoomPage() {
     };
   }, []);
 
+  // Multi-tab sync: keep invite rotations and leave/kill session clears aligned across tabs.
+  useEffect(() => {
+    if (!roomId) return;
+    const expectedKey = roomSessionStorageKey(roomId);
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== expectedKey) return;
+      if (event.newValue === null) {
+        trackerRef.current?.stop({ emitStop: false });
+        trackerRef.current = null;
+        if (socketRef.current) {
+          socketRef.current.removeAllListeners();
+          socketRef.current.disconnect();
+          socketRef.current = null;
+        }
+        setActiveSocket(null);
+        setTerminalError({
+          title: "Session closed in another tab",
+          description:
+            "This trip room was ended, left, or forgotten in another tab on this device.",
+          clearSession: false,
+          recoverable: false,
+        });
+        return;
+      }
+      const updated = readRoomSession(roomId);
+      if (updated) {
+        if (updated.inviteUrl) setCreatorInviteUrl(updated.inviteUrl);
+        if (updated.shortCode !== undefined) setCreatorShortCode(updated.shortCode);
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [roomId]);
+
+  // Auto-recover from PERMISSION_DENIED when the user switches Geolocation back to Allow (Safari-safe).
+  useEffect(() => {
+    if (geoStatus.state !== "PERMISSION_DENIED") return;
+    let active = true;
+    let permStatus: PermissionStatus | null = null;
+
+    const attachPermissionWatcher = async () => {
+      try {
+        if (typeof navigator === "undefined" || !navigator.permissions?.query) return;
+        const status = await navigator.permissions.query({
+          name: "geolocation" as PermissionName,
+        });
+        if (!active) return;
+        permStatus = status;
+        const handleChange = () => {
+          if (!active) return;
+          if (status.state === "granted") {
+            setGeoStatus((prev) =>
+              prev.state === "PERMISSION_DENIED"
+                ? { ...prev, state: "IDLE", errorMessage: null }
+                : prev
+            );
+            trackerRef.current?.start();
+          }
+        };
+        status.addEventListener("change", handleChange);
+        if (status.state === "granted") {
+          handleChange();
+        }
+      } catch {
+        // iOS Safari / restricted webviews may reject permissions.query; manual retry remains available.
+      }
+    };
+
+    void attachPermissionWatcher();
+    return () => {
+      active = false;
+      if (permStatus) {
+        permStatus.onchange = null;
+      }
+    };
+  }, [geoStatus.state]);
+
   const applySnapshot = useCallback((nextSnap: TripSnapshot) => {
     const serverTimeMs = Date.parse(nextSnap.serverTime);
     if (Number.isFinite(serverTimeMs)) {
@@ -183,6 +264,11 @@ export default function TripRoomPage() {
     if (nextSnap.shortCode) {
       setCreatorShortCode(nextSnap.shortCode);
     }
+    updateRoomSessionMetadata(nextSnap.roomId, {
+      title: nextSnap.title,
+      ...(nextSnap.shortCode ? { shortCode: nextSnap.shortCode } : {}),
+      expiresAt: nextSnap.expiresAt,
+    });
 
     const nextMap: Record<string, ParticipantDto> = {};
     for (const participant of nextSnap.participants) {
@@ -715,6 +801,51 @@ export default function TripRoomPage() {
     }
   }, [creatorInviteUrl]);
 
+  const handleCopyShortCode = useCallback(async (code: string) => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopiedShortCode(true);
+      setTimeout(() => setCopiedShortCode(false), 2000);
+    } catch {
+      setTransientError("Unable to copy 6-character code automatically.");
+    }
+  }, []);
+
+  const handleGoHome = useCallback(() => {
+    const sharingNow = geoStatus.state === "STARTING" || geoStatus.state === "SHARING";
+    if (sharingNow) {
+      const confirmed = window.confirm(
+        "Returning Home pauses foreground location sharing, while keeping you in this trip room so you can return anytime from Home. Go to Home?"
+      );
+      if (!confirmed) return;
+    }
+    router.push("/");
+  }, [geoStatus.state, router]);
+
+  const handleCheckPermissionAndRetry = useCallback(async () => {
+    setPermissionChecking(true);
+    try {
+      if (typeof navigator !== "undefined" && navigator.permissions?.query) {
+        const status = await navigator.permissions.query({
+          name: "geolocation" as PermissionName,
+        });
+        if (status.state === "denied") {
+          setTransientError(
+            "Location is still blocked in browser site settings. Allow Location for DekhoRasta, then tap Retry or Reload."
+          );
+          return;
+        }
+      }
+    } catch {
+      // Safari / unsupported browsers proceed directly to watchPosition retry.
+    } finally {
+      setPermissionChecking(false);
+    }
+    setTransientError(null);
+    primeAudioContext(audioCtxRef);
+    trackerRef.current?.start();
+  }, []);
+
   function handleFallbackCodeSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setFallbackCodeError(null);
@@ -734,21 +865,14 @@ export default function TripRoomPage() {
     });
   }, [participantsById, session]);
 
+  // Default distance reference strictly to local user whenever they have a valid GPS fix.
   const activeReference = useMemo(() => {
-    if (referenceParticipantId) {
-      const found = participants.find(
-        (p) => p.id === referenceParticipantId && p.location !== null
-      );
-      if (found) return found;
-    }
-    if (session) {
-      const selfEntry = participants.find(
-        (p) => p.id === session.participantId && p.location !== null
-      );
-      if (selfEntry) return selfEntry;
-    }
-    return participants.find((p) => p.location !== null) ?? null;
-  }, [participants, referenceParticipantId, session]);
+    if (!session) return null;
+    const selfEntry = participants.find(
+      (p) => p.id === session.participantId && p.location !== null
+    );
+    return selfEntry ?? null;
+  }, [participants, session]);
 
   const visibleActiveFlares = useMemo(() => {
     return filterActiveFlares(Object.values(flaresById), nowMs, serverOffsetMs);
@@ -852,35 +976,54 @@ export default function TripRoomPage() {
     <div className="flex h-dvh w-full flex-col bg-slate-950 text-slate-100">
       {/* Top Compact Bar */}
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/95 px-3 py-2 sm:px-4">
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
-            <span className="truncate text-sm font-bold tracking-tight text-slate-50">
-              {snapshot?.title ?? "DekhoRasta Convoy"}
-            </span>
-            <span
-              className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                connectionBadge === "LIVE"
-                  ? "bg-emerald-950 text-emerald-300 ring-1 ring-emerald-500/40"
-                  : connectionBadge === "OFFLINE"
-                    ? "bg-red-950 text-red-300 ring-1 ring-red-500/40"
-                    : "bg-amber-950 text-amber-300 ring-1 ring-amber-500/40"
-              }`}
-            >
-              {connectionBadge}
-            </span>
-          </div>
-          <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
-            <span>{participants.length} in convoy</span>
-            <span>·</span>
-            <span title="Server-verified live viewers watching this trip">
-              👁 {viewerCount} watching
-            </span>
-            {effectiveShortCode ? (
-              <>
-                <span>·</span>
-                <span className="font-mono text-emerald-300">Code: {effectiveShortCode}</span>
-              </>
-            ) : null}
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+          <button
+            type="button"
+            onClick={handleGoHome}
+            title="Return to Home (keeps you in this trip room; pauses foreground GPS)"
+            className="inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-xl border border-slate-700 bg-slate-950 px-3 text-xs font-medium text-slate-200 hover:bg-slate-800"
+          >
+            <span aria-hidden="true">←</span>
+            <span>Home</span>
+          </button>
+
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2">
+              <span className="truncate text-sm font-bold tracking-tight text-slate-50">
+                {snapshot?.title ?? "DekhoRasta Convoy"}
+              </span>
+              <span
+                className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                  connectionBadge === "LIVE"
+                    ? "bg-emerald-950 text-emerald-300 ring-1 ring-emerald-500/40"
+                    : connectionBadge === "OFFLINE"
+                      ? "bg-red-950 text-red-300 ring-1 ring-red-500/40"
+                      : "bg-amber-950 text-amber-300 ring-1 ring-amber-500/40"
+                }`}
+              >
+                {connectionBadge}
+              </span>
+            </div>
+            <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
+              <span>{participants.length} in convoy</span>
+              <span>·</span>
+              <span title="Server-verified live viewers watching this trip">
+                👁 {viewerCount} watching
+              </span>
+              {effectiveShortCode ? (
+                <>
+                  <span>·</span>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyShortCode(effectiveShortCode)}
+                    title="Tap to copy 6-character join code"
+                    className="inline-flex min-h-[26px] items-center rounded-md border border-emerald-500/35 bg-emerald-950/60 px-2 font-mono text-[11px] font-semibold text-emerald-300 hover:bg-emerald-900/60"
+                  >
+                    {copiedShortCode ? "Code copied!" : `Code: ${effectiveShortCode}`}
+                  </button>
+                </>
+              ) : null}
+            </div>
           </div>
         </div>
 
@@ -893,7 +1036,7 @@ export default function TripRoomPage() {
                   setRotateInviteError(null);
                   setShareModalOpen(true);
                 }}
-                className="min-h-[40px] rounded-lg bg-emerald-600 px-3.5 text-xs font-semibold text-white hover:bg-emerald-500"
+                className="min-h-[44px] rounded-xl bg-emerald-600 px-3.5 text-xs font-semibold text-white hover:bg-emerald-500"
               >
                 Share / QR
               </button>
@@ -903,7 +1046,7 @@ export default function TripRoomPage() {
                   setEndTripError(null);
                   setEndModalOpen(true);
                 }}
-                className="min-h-[40px] rounded-lg border border-red-500/70 bg-red-950/80 px-3 text-xs font-semibold text-red-100 hover:bg-red-900"
+                className="min-h-[44px] rounded-xl border border-red-500/70 bg-red-950/80 px-3.5 text-xs font-semibold text-red-100 hover:bg-red-900"
               >
                 End / Kill
               </button>
@@ -913,17 +1056,11 @@ export default function TripRoomPage() {
               type="button"
               disabled={leavingTrip}
               onClick={() => void handleLeaveTrip()}
-              className="min-h-[40px] rounded-lg border border-red-500/60 bg-red-950/70 px-3 text-xs font-semibold text-red-100 hover:bg-red-900 disabled:opacity-50"
+              className="min-h-[44px] rounded-xl border border-red-500/60 bg-red-950/70 px-3.5 text-xs font-semibold text-red-100 hover:bg-red-900 disabled:opacity-50"
             >
               {leavingTrip ? "Leaving..." : "Leave Trip"}
             </button>
           )}
-          <Link
-            href="/"
-            className="inline-flex min-h-[40px] items-center rounded-lg border border-slate-700 bg-slate-950 px-3 text-xs font-medium text-slate-300 hover:bg-slate-800"
-          >
-            Home
-          </Link>
         </div>
       </header>
 
@@ -1006,14 +1143,35 @@ export default function TripRoomPage() {
 
       {/* Permission Denied recovery steps */}
       {geoStatus.state === "PERMISSION_DENIED" ? (
-        <div className="border-b border-red-800/70 bg-red-950/80 px-3 py-2 text-xs text-red-100 sm:px-4">
-          <div className="font-semibold">Location Permission Denied</div>
-          <p className="mt-0.5 text-red-200/90">
-            <strong>Android Chrome:</strong> Tap the tune/lock icon in the address bar →
-            Permissions → Location → Allow, then tap <em>Share my location</em>.{" "}
-            <strong>iOS Safari:</strong> Settings → Privacy &amp; Security → Location Services →
-            Safari Websites → While Using the App, then reload.
-          </p>
+        <div className="border-b border-red-800/70 bg-red-950/80 px-3 py-2.5 text-xs text-red-100 sm:px-4">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <div className="font-semibold">Location Permission Denied</div>
+              <p className="mt-0.5 text-red-200/90">
+                <strong>Android Chrome:</strong> Tap the tune/lock icon in the address bar →
+                Permissions → Location → Allow, then tap <em>Check &amp; Retry</em>.{" "}
+                <strong>iOS Safari:</strong> Settings → Privacy &amp; Security → Location Services
+                → Safari Websites → While Using the App, then reload.
+              </p>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                disabled={permissionChecking}
+                onClick={() => void handleCheckPermissionAndRetry()}
+                className="min-h-[36px] rounded-lg bg-red-600 px-3 text-[11px] font-semibold text-white hover:bg-red-500 disabled:opacity-50"
+              >
+                {permissionChecking ? "Checking..." : "Check & Retry"}
+              </button>
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="min-h-[36px] rounded-lg border border-red-400/50 bg-red-950 px-2.5 text-[11px] font-medium text-red-100 hover:bg-red-900"
+              >
+                Reload
+              </button>
+            </div>
+          </div>
         </div>
       ) : null}
 
@@ -1049,7 +1207,10 @@ export default function TripRoomPage() {
           nowMs={nowMs}
           serverOffsetMs={serverOffsetMs}
           styleUrl={styleUrl}
+          currentParticipantId={session.participantId}
           referenceParticipantId={activeReference?.id ?? null}
+          selectedParticipantId={selectedParticipantId}
+          onSelectParticipant={setSelectedParticipantId}
           destination={snapshot?.destination ?? null}
           activeFlares={visibleActiveFlares}
         />
@@ -1067,6 +1228,11 @@ export default function TripRoomPage() {
               socket={activeSocket}
               coords={selfCoords}
               onUserGesture={handlePrimeAudio}
+              onRequestShareLocation={
+                canShare && !isSharingActive && connectionBadge !== "OFFLINE"
+                  ? handleStartSharing
+                  : undefined
+              }
             />
           </div>
         ) : null}
@@ -1098,7 +1264,8 @@ export default function TripRoomPage() {
           )}
 
           <div className="text-[11px] text-slate-400">
-            Tap any car to measure <strong className="text-slate-200">Direct distance</strong>
+            Tap any car on map or list to measure{" "}
+            <strong className="text-slate-200">Direct distance</strong>
           </div>
         </div>
 
@@ -1106,9 +1273,11 @@ export default function TripRoomPage() {
           {participants.map((p) => {
             const loc = p.location;
             const ages = loc ? computeDualAges(loc, nowMs, serverOffsetMs) : null;
+            const dualBadge = ages ? formatDualAgeBadge(ages) : null;
             const accTier = loc ? classifyAccuracy(loc.accuracyM, false) : null;
             const isSelf = p.id === session.participantId;
             const isReference = activeReference?.id === p.id;
+            const isSelected = selectedParticipantId === p.id;
             const directDistanceLabel =
               loc && activeReference?.location && !isReference
                 ? formatDirectDistance(
@@ -1121,20 +1290,24 @@ export default function TripRoomPage() {
                   )
                 : isReference && loc
                   ? "Reference"
-                  : "—";
+                  : !activeReference && loc && !isSelf
+                    ? "Share GPS"
+                    : "—";
 
             return (
               <div
                 key={p.id}
-                className={`flex min-w-[215px] shrink-0 flex-col gap-1.5 rounded-xl border px-3 py-2 text-left text-xs transition ${
-                  isReference
-                    ? "border-emerald-500/60 bg-slate-950"
-                    : "border-slate-800 bg-slate-950/70 hover:border-slate-700"
+                className={`flex min-w-[225px] shrink-0 flex-col gap-1.5 rounded-xl border px-3 py-2 text-left text-xs transition ${
+                  isSelected
+                    ? "border-sky-500/80 bg-slate-950 ring-1 ring-sky-500/40"
+                    : isReference
+                      ? "border-emerald-500/60 bg-slate-950"
+                      : "border-slate-800 bg-slate-950/70 hover:border-slate-700"
                 }`}
               >
                 <button
                   type="button"
-                  onClick={() => setReferenceParticipantId(p.id)}
+                  onClick={() => setSelectedParticipantId((prev) => (prev === p.id ? null : p.id))}
                   className="flex flex-col gap-1 text-left"
                 >
                   <div className="flex w-full items-center justify-between gap-2">
@@ -1159,29 +1332,23 @@ export default function TripRoomPage() {
                     ) : null}
                   </div>
 
-                  {loc && ages ? (
+                  {loc && dualBadge ? (
                     <div className="flex flex-wrap items-center gap-1 text-[11px]">
                       <span
                         className={`rounded px-1.5 py-0.5 font-medium ${
-                          ages.freshness === "LIVE"
+                          dualBadge.tone === "live"
                             ? "bg-emerald-950 text-emerald-300"
-                            : ages.freshness === "WEAK_SIGNAL"
-                              ? "bg-amber-950 text-amber-300"
-                              : "bg-red-950 text-red-300"
+                            : dualBadge.tone === "warn"
+                              ? "bg-amber-950 text-amber-200"
+                              : "bg-red-950 text-red-200"
                         }`}
                       >
-                        {ages.freshness} ({Math.round(ages.connectionAgeSec)}s)
+                        {dualBadge.primaryLabel}
                       </span>
 
-                      {ages.positionStale ? (
-                        <span className="rounded bg-red-950 px-1.5 py-0.5 font-medium text-red-200">
-                          GPS not updating ({Math.round(ages.positionAgeSec)}s)
-                        </span>
-                      ) : (
-                        <span className="text-slate-400">
-                          Fix {Math.round(ages.positionAgeSec)}s ago
-                        </span>
-                      )}
+                      {dualBadge.secondaryLabel ? (
+                        <span className="text-slate-400">{dualBadge.secondaryLabel}</span>
+                      ) : null}
 
                       <span
                         className="text-[10px] text-slate-400"

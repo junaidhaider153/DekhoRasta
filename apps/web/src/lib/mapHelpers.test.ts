@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   computeDualAges,
+  formatCarDistanceCallout,
   formatDirectDistance,
+  formatDualAgeBadge,
   interpolateLatLng,
   shouldShowHeading,
 } from "./mapHelpers";
@@ -112,5 +114,109 @@ describe("formatDirectDistance", () => {
     expect(formatDirectDistance(420)).toBe("420 m direct");
     expect(formatDirectDistance(2450)).toBe("2.5 km direct");
     expect(formatDirectDistance(-1)).toBe("—");
+  });
+});
+
+describe("formatDualAgeBadge (clear non-competing dual-age copy)", () => {
+  it("renders fresh LIVE badge with Fix age and unified Connected · GPS paused badge when GPS is stale", () => {
+    const fresh = formatDualAgeBadge({
+      connectionAgeSec: 4.2,
+      positionAgeSec: 4.2,
+      freshness: "LIVE",
+      positionStale: false,
+    });
+    expect(fresh).toEqual({
+      tone: "live",
+      primaryLabel: "LIVE (4s)",
+      secondaryLabel: "Fix 4s ago",
+    });
+
+    const paused = formatDualAgeBadge({
+      connectionAgeSec: 9,
+      positionAgeSec: 74,
+      freshness: "LIVE",
+      positionStale: true,
+    });
+    expect(paused).toEqual({
+      tone: "warn",
+      primaryLabel: "Connected (9s) · GPS paused 74s",
+      secondaryLabel: null,
+    });
+
+    const stale = formatDualAgeBadge({
+      connectionAgeSec: 80,
+      positionAgeSec: 95,
+      freshness: "STALE",
+      positionStale: true,
+    });
+    expect(stale.tone).toBe("stale");
+    expect(stale.primaryLabel).toBe("Stale (80s) · GPS paused 95s");
+  });
+});
+
+describe("formatCarDistanceCallout (default-to-self reference & missing-GPS guidance)", () => {
+  const lahoreA = { lat: 31.5204, lng: 74.3587 };
+  const lahoreB = { lat: 31.5294, lng: 74.3587 }; // ~1.0 km north
+
+  it("formats direct distance from self when local user has a valid GPS fix", () => {
+    const callout = formatCarDistanceCallout({
+      targetLocation: lahoreB,
+      referenceLocation: lahoreA,
+      referenceLabel: "Creator Car",
+      isReferenceSelf: true,
+      isTargetSelf: false,
+    });
+    expect(callout.hasDistance).toBe(true);
+    expect(callout.distanceText).toBe("1.0 km direct from you");
+    expect(callout.meters).toBeGreaterThan(950);
+    expect(callout.meters).toBeLessThan(1050);
+  });
+
+  it("formats direct distance from a named reference when reference is another car", () => {
+    const nearby = { lat: 31.5244, lng: 74.3587 }; // ~445 m north
+    const callout = formatCarDistanceCallout({
+      targetLocation: nearby,
+      referenceLocation: lahoreA,
+      referenceLabel: "Lead Car",
+      isReferenceSelf: false,
+      isTargetSelf: false,
+    });
+    expect(callout.hasDistance).toBe(true);
+    expect(callout.distanceText).toMatch(/^\d+ m direct from Lead Car$/);
+  });
+
+  it("guides the user to share location when the local device has no GPS fix yet", () => {
+    const callout = formatCarDistanceCallout({
+      targetLocation: lahoreB,
+      referenceLocation: null,
+      referenceLabel: "You",
+      isReferenceSelf: true,
+      isTargetSelf: false,
+    });
+    expect(callout.hasDistance).toBe(false);
+    expect(callout.distanceText).toBe("Share your location to measure distance");
+    expect(callout.meters).toBeNull();
+  });
+
+  it("handles tapping self cleanly with or without a GPS fix", () => {
+    expect(
+      formatCarDistanceCallout({
+        targetLocation: lahoreA,
+        referenceLocation: lahoreA,
+        referenceLabel: "You",
+        isReferenceSelf: true,
+        isTargetSelf: true,
+      }).distanceText
+    ).toBe("Your live location (distance reference)");
+
+    expect(
+      formatCarDistanceCallout({
+        targetLocation: null,
+        referenceLocation: null,
+        referenceLabel: "You",
+        isReferenceSelf: true,
+        isTargetSelf: true,
+      }).distanceText
+    ).toBe("Share your location to measure distance");
   });
 });

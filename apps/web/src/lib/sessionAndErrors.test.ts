@@ -6,6 +6,8 @@ import {
   clearCreatorInviteCache,
   clearPendingInvite,
   clearRoomSession,
+  findMatchingActiveRoomSession,
+  listActiveRoomSessions,
   normalizeShortCodeInput,
   parseInviteFragment,
   readCreatorInviteCache,
@@ -15,6 +17,7 @@ import {
   savePendingInvite,
   saveRoomSession,
   updateCreatorInviteSession,
+  updateRoomSessionMetadata,
   updateRoomSessionSequence,
   type RoomSessionRecord,
   type StorageLike,
@@ -24,6 +27,10 @@ import { isTerminalSocketError } from "./socketClient";
 function createMemoryStorage(): StorageLike {
   const map = new Map<string, string>();
   return {
+    get length() {
+      return map.size;
+    },
+    key: (index: number) => Array.from(map.keys())[index] ?? null,
     getItem: (k) => map.get(k) ?? null,
     setItem: (k, v) => {
       map.set(k, v);
@@ -257,5 +264,144 @@ describe("CLIENT_SPEC.md §7 error-state mapping & terminal socket errors", () =
     const removedState = mapErrorToUiState("PARTICIPANT_REMOVED");
     expect(removedState.title).toBe("You were removed from this trip");
     expect(removedState.clearSession).toBe(true);
+  });
+
+  it("discovers active rl:room:* sessions on Home and automatically prunes expired or corrupted entries", () => {
+    const local = createMemoryStorage();
+    const session = createMemoryStorage();
+    const nowMs = Date.parse("2026-12-29T10:00:00.000Z");
+
+    const activeRoomId = "11111111-1111-4111-8111-111111111111";
+    const expiredRoomId = "22222222-2222-4222-8222-222222222222";
+    const corruptRoomId = "33333333-3333-4333-8333-333333333333";
+
+    saveRoomSession(
+      {
+        roomId: activeRoomId,
+        participantId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        sessionToken: "active-token",
+        role: "CREATOR",
+        title: "M-2 Islamabad Convoy",
+        shortCode: "K7M4P9",
+        lastSequence: 1,
+        expiresAt: "2026-12-29T14:00:00.000Z",
+      },
+      local
+    );
+    saveRoomSession(
+      {
+        roomId: expiredRoomId,
+        participantId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        sessionToken: "expired-token",
+        role: "TRAVELER",
+        title: "Yesterday Convoy",
+        lastSequence: 2,
+        expiresAt: "2026-12-29T09:00:00.000Z",
+      },
+      local
+    );
+    local.setItem(`rl:room:${corruptRoomId}`, "{not-valid-json");
+    local.setItem("unrelated:key", "keep-me");
+
+    const discovered = listActiveRoomSessions(nowMs, local, session);
+    expect(discovered).toHaveLength(1);
+    expect(discovered[0]?.roomId).toBe(activeRoomId);
+    expect(discovered[0]?.title).toBe("M-2 Islamabad Convoy");
+
+    // Expired & corrupted entries were pruned; unrelated keys stay untouched.
+    expect(local.getItem(`rl:room:${expiredRoomId}`)).toBeNull();
+    expect(local.getItem(`rl:room:${corruptRoomId}`)).toBeNull();
+    expect(local.getItem("unrelated:key")).toBe("keep-me");
+
+    // Metadata update refreshes cached title without altering tokens or sequence.
+    updateRoomSessionMetadata(activeRoomId, { title: "Updated M-2 Convoy" }, local);
+    expect(readRoomSession(activeRoomId, local)).toMatchObject({
+      title: "Updated M-2 Convoy",
+      sessionToken: "active-token",
+      lastSequence: 1,
+    });
+  });
+
+  it("detects duplicate joins on /join via shortCode, inviteUrl token, or title+expiresAt without leaking roomId", () => {
+    const token = "aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789";
+    const sessions: RoomSessionRecord[] = [
+      {
+        roomId: "11111111-1111-4111-8111-111111111111",
+        participantId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        sessionToken: "jwt-a",
+        role: "CREATOR",
+        title: "Lahore to Murree",
+        inviteUrl: `https://dekhorasta.vercel.app/join#t=${token}`,
+        shortCode: "K7M4P9",
+        lastSequence: 0,
+        expiresAt: "2026-12-29T16:00:00.123Z",
+      },
+      {
+        roomId: "22222222-2222-4222-8222-222222222222",
+        participantId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        sessionToken: "jwt-b",
+        role: "TRAVELER",
+        title: "Faisalabad Run",
+        lastSequence: 0,
+        expiresAt: "2026-12-29T18:30:00.456Z",
+      },
+    ];
+
+    // 1. Match by 6-char short code (case-insensitive)
+    expect(
+      findMatchingActiveRoomSession(sessions, { kind: "code", value: "k7m4p9" }, null)?.roomId
+    ).toBe("11111111-1111-4111-8111-111111111111");
+
+    // 2. Match by fragment token on creator's saved inviteUrl
+    expect(
+      findMatchingActiveRoomSession(sessions, { kind: "token", value: token }, null)?.roomId
+    ).toBe("11111111-1111-4111-8111-111111111111");
+
+    // 3. Match by preview title + exact millisecond expiresAt (for Traveler who joined via token)
+    expect(
+      findMatchingActiveRoomSession(
+        sessions,
+        { kind: "token", value: "otherTokenWith24BytesLength1234567890" },
+        { title: "Faisalabad Run", expiresAt: "2026-12-29T18:30:00.456Z" }
+      )?.roomId
+    ).toBe("22222222-2222-4222-8222-222222222222");
+
+    // 4. Non-matching trip returns null cleanly
+    expect(
+      findMatchingActiveRoomSession(
+        sessions,
+        { kind: "code", value: "R8N5Q2" },
+        { title: "Another Convoy", expiresAt: "2026-12-29T20:00:00.000Z" }
+      )
+    ).toBeNull();
+  });
+
+  it("preserves localStorage on offline/transient End or Leave failures (never clears before server confirmation)", () => {
+    const local = createMemoryStorage();
+    const roomId = "11111111-1111-4111-8111-111111111111";
+
+    saveRoomSession(
+      {
+        roomId,
+        participantId: "22222222-2222-4222-8222-222222222222",
+        sessionToken: "eyJhbGciOiJIUzI1NiJ9.payload.sig",
+        role: "TRAVELER",
+        title: "Offline Safety Test",
+        lastSequence: 3,
+        expiresAt: "2026-12-29T16:00:00.000Z",
+      },
+      local
+    );
+
+    const transientCodes = ["NETWORK_ERROR", "INTERNAL_ERROR", "RATE_LIMITED"] as const;
+    for (const code of transientCodes) {
+      const uiState = mapErrorToUiState(code);
+      expect(uiState.clearSession).toBe(false);
+      expect(uiState.recoverable).toBe(true);
+      if (uiState.clearSession) {
+        cleanupRoomClientState(roomId, local);
+      }
+      expect(readRoomSession(roomId, local)).not.toBeNull();
+    }
   });
 });

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ShortCodeSchema, VehicleTypeSchema } from "@rastalive/contracts";
@@ -9,11 +9,20 @@ import {
   DestinationPickerMap,
   type PickedCoordinates,
 } from "@/components/DestinationPickerMap";
-import { ApiClientError, createTrip, mapErrorToUiState } from "@/lib/apiClient";
 import {
+  ApiClientError,
+  createTrip,
+  getTripState,
+  mapErrorToUiState,
+} from "@/lib/apiClient";
+import {
+  cleanupRoomClientState,
+  listActiveRoomSessions,
   normalizeShortCodeInput,
   saveCreatorInviteCache,
   saveRoomSession,
+  updateRoomSessionMetadata,
+  type RoomSessionRecord,
 } from "@/lib/sessionStorage";
 
 type VehicleType = z.infer<typeof VehicleTypeSchema>;
@@ -46,11 +55,67 @@ export default function HomePage() {
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
+  // Active saved trip rooms discovered from localStorage (`rl:room:*`)
+  const [activeRooms, setActiveRooms] = useState<RoomSessionRecord[]>([]);
+
   // Join by 6-char short code state
   const [joinCode, setJoinCode] = useState("");
   const [joinCodeError, setJoinCodeError] = useState<string | null>(null);
 
   const styleUrl = (process.env.NEXT_PUBLIC_MAP_STYLE_URL ?? DEFAULT_STYLE_URL).trim();
+
+  // Discover unexpired saved trips on mount and validate/prune stale rooms gracefully.
+  useEffect(() => {
+    let cancelled = false;
+    const saved = listActiveRoomSessions();
+    setActiveRooms(saved);
+
+    if (saved.length === 0) return;
+
+    void Promise.all(
+      saved.map(async (room) => {
+        try {
+          const snap = await getTripState(room.roomId, room.sessionToken);
+          updateRoomSessionMetadata(room.roomId, {
+            title: snap.title,
+            shortCode: snap.shortCode ?? room.shortCode ?? null,
+            expiresAt: snap.expiresAt,
+          });
+          if (!cancelled) {
+            setActiveRooms((prev) =>
+              prev.map((item) =>
+                item.roomId === room.roomId
+                  ? {
+                      ...item,
+                      title: snap.title,
+                      shortCode: snap.shortCode ?? item.shortCode ?? null,
+                      expiresAt: snap.expiresAt,
+                    }
+                  : item
+              )
+            );
+          }
+        } catch (err) {
+          if (err instanceof ApiClientError && mapErrorToUiState(err.code).clearSession) {
+            cleanupRoomClientState(room.roomId);
+            if (!cancelled) {
+              setActiveRooms((prev) => prev.filter((item) => item.roomId !== room.roomId));
+            }
+          }
+          // Network/transient errors preserve localStorage so offline users never lose active trips.
+        }
+      })
+    );
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  function handleForgetRoom(roomId: string) {
+    cleanupRoomClientState(roomId);
+    setActiveRooms((prev) => prev.filter((item) => item.roomId !== roomId));
+  }
 
   async function handleCreateSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -96,6 +161,7 @@ export default function HomePage() {
         participantId: response.participantId,
         sessionToken: response.sessionToken,
         role: "CREATOR",
+        title: response.snapshot.title,
         inviteUrl: response.inviteUrl,
         shortCode: response.shortCode,
         lastSequence: 0,
@@ -151,6 +217,57 @@ export default function HomePage() {
           6-character code — zero accounts, zero permanent GPS history.
         </p>
       </header>
+
+      {/* Active Trip Resume Banner(s) from localStorage (never puts tokens in URLs) */}
+      {activeRooms.length > 0 ? (
+        <section
+          aria-label="Active trip rooms"
+          className="space-y-2.5 rounded-2xl border border-emerald-500/50 bg-emerald-950/35 p-4 shadow-lg"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm font-bold text-emerald-200">Return to Active Trip</h2>
+            <span className="text-[11px] text-emerald-300/80">Saved on this device</span>
+          </div>
+          <div className="space-y-2">
+            {activeRooms.map((room) => (
+              <div
+                key={room.roomId}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-800/60 bg-slate-950/80 px-3.5 py-3"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-sm font-semibold text-slate-50">
+                    {room.title ?? "Active Convoy Trip"}
+                  </div>
+                  <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
+                    <span className="rounded bg-slate-800 px-1.5 py-0.5 font-medium text-emerald-300">
+                      {room.role}
+                    </span>
+                    {room.shortCode ? (
+                      <span className="font-mono text-slate-300">Code: {room.shortCode}</span>
+                    ) : null}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => router.push(`/trip/${room.roomId}`)}
+                    className="min-h-[44px] rounded-xl bg-emerald-600 px-4 text-xs font-semibold text-white hover:bg-emerald-500"
+                  >
+                    Return
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleForgetRoom(room.roomId)}
+                    className="min-h-[44px] rounded-xl border border-slate-700 bg-slate-900 px-3 text-xs font-medium text-slate-300 hover:bg-slate-800"
+                  >
+                    Forget
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      ) : null}
 
       {/* Join with 6-Char Code Card */}
       <section
