@@ -301,8 +301,9 @@ export class GuardianAnomalyService {
    * Evaluates OFF_ROUTE (via PostGIS ST_Distance), UNPLANNED_STOP, LOW_BATTERY, and SIGNAL_LOST
    * recovery after an accepted location update on an active SAFE_TRIP room.
    *
-   * Acquires `FOR SHARE OF r` on `trip_rooms` so it serializes cleanly against `purgeRoom()`
-   * (`FOR UPDATE`), preventing any orphan `safety_alerts` rows after Kill/Expire.
+   * Acquires `FOR UPDATE` on `trip_rooms` (max 1 sender per SAFE_TRIP) so it serializes cleanly
+   * against `purgeRoom()` and `evaluateSignalLostTick()` without `FOR SHARE` -> `UPDATE` deadlocks,
+   * preventing any orphan `safety_alerts` rows after Kill/Expire.
    */
   public async evaluateAfterLocationUpdate(params: {
     roomId: string;
@@ -340,7 +341,7 @@ export class GuardianAnomalyService {
             (route_geojson IS NOT NULL) AS has_route
           FROM trip_rooms
           WHERE id = ${params.roomId}::uuid
-          FOR SHARE
+          FOR UPDATE
         `;
 
         const room = lockedRooms[0];
@@ -607,7 +608,7 @@ export class GuardianAnomalyService {
             SELECT mode::text AS mode, status::text AS status, version, expires_at
             FROM trip_rooms
             WHERE id = ${candidate.room_id}::uuid
-            FOR SHARE
+            FOR UPDATE
           `;
 
           const room = lockedRooms[0];
