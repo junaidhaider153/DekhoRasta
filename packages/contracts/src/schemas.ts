@@ -249,6 +249,20 @@ export const ParticipantLocationDtoSchema = z.object({
   receivedAt: z.string().datetime(),
 });
 
+export const HttpLocationUpdateResponseSchema = z.object({
+  location: ParticipantLocationDtoSchema,
+  roomStateVersion: z.number().int().positive(),
+  serverTimestamp: z.string().datetime(),
+});
+
+export const HttpLocationStopResponseSchema = z.object({
+  cleared: z.literal(true),
+  participantId: z.string().uuid(),
+  roomId: z.string().uuid(),
+  roomStateVersion: z.number().int().positive(),
+  serverTimestamp: z.string().datetime(),
+});
+
 export const ParticipantDtoSchema = z.object({
   id: z.string().uuid(),
   displayName: z.string(),
@@ -411,4 +425,6 @@ export type RegisterPushSubscriptionBody = z.infer<typeof RegisterPushSubscripti
 export type RegisterPushSubscriptionResponse = z.infer<typeof RegisterPushSubscriptionResponseSchema>;
 export type DeletePushSubscriptionBody = z.infer<typeof DeletePushSubscriptionBodySchema>;
 export type DeletePushSubscriptionResponse = z.infer<typeof DeletePushSubscriptionResponseSchema>;
+export type HttpLocationUpdateResponse = z.infer<typeof HttpLocationUpdateResponseSchema>;
+export type HttpLocationStopResponse = z.infer<typeof HttpLocationStopResponseSchema>;
 export type RemoveParticipantResponse = z.infer<typeof RemoveParticipantResponseSchema>;

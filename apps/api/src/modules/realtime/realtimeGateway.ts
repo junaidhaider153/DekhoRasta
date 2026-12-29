@@ -29,7 +29,12 @@ import {
   type PushDeliveryAdapter,
 } from "../guardian/pushDeliveryService";
 import { GuidePinService } from "../guide-pin/guidePinService";
-import { LocationService } from "../location/locationService";
+import {
+  LocationService,
+  type LocationActor,
+  type LocationStopResult,
+  type LocationUpdateResult,
+} from "../location/locationService";
 import { verifyParticipantJwt } from "../participant/sessionJwt";
 import type {
   ParticipantRemovedNotificationPayload,
@@ -70,6 +75,8 @@ export interface RealtimeGatewayHandle extends PurgeRoomNotifier {
   pushNotificationService: PushNotificationService;
   notifySafetyAlert(payload: SafetyAlertNotificationPayload): void;
   onTripRouteUpdated(roomId: string): void;
+  ingestLocationUpdate(actor: LocationActor, rawPayload: unknown): Promise<LocationUpdateResult>;
+  ingestLocationStop(actor: LocationActor): Promise<LocationStopResult>;
   close(): Promise<void>;
 }
 
@@ -124,6 +131,95 @@ export function attachRealtimeGateway(
   const onTripRouteUpdated = (roomId: string): void => {
     guardianAnomalyService.clearRoomOffRouteTimers(roomId);
   };
+
+  /**
+   * Shared location ingest pipeline used by BOTH Socket.IO `location:update` and headless
+   * HTTP `POST /api/v1/trips/:id/location` so PostGIS UPSERT, accuracy gating, rate limits,
+   * Socket.IO fan-out, and SAFE_TRIP anomaly evaluation are 100% identical.
+   */
+  const runLocationUpdate = async (
+    actor: LocationActor,
+    rawPayload: unknown,
+    sourceSocket?: Socket<
+      ClientToServerEventMap,
+      ServerToClientEventMap,
+      Record<string, never>,
+      RealtimeSocketData
+    >
+  ): Promise<LocationUpdateResult> => {
+    const result = await locationService.handleLocationUpdate(actor, rawPayload);
+    if (!result.ok) {
+      return result;
+    }
+
+    const roomCh = roomChannel(actor.roomId);
+    const emitter = sourceSocket ? sourceSocket.to(roomCh) : io.to(roomCh);
+    emitter.emit(ServerToClientEvents.TRIP_LOCATION, {
+      eventId: crypto.randomUUID(),
+      roomId: actor.roomId,
+      roomStateVersion: result.roomStateVersion,
+      serverTimestamp: result.serverTimestamp,
+      location: result.location,
+    });
+
+    // Evaluate SAFE_TRIP advisory anomalies asynchronously so live GPS delivery is never blocked.
+    void guardianAnomalyService
+      .evaluateAfterLocationUpdate({
+        roomId: actor.roomId,
+        participantId: actor.participantId,
+        location: result.location,
+        rawAccuracyM: result.rawAccuracyM,
+        heartbeatOnly: result.heartbeatOnly,
+      })
+      .catch((err: unknown) => {
+        logger.warn(
+          {
+            event: "guardian_anomaly_eval_error",
+            errorName: err instanceof Error ? err.name : "UnknownError",
+          },
+          "Guardian anomaly evaluation failed"
+        );
+      });
+
+    return result;
+  };
+
+  const runLocationStop = async (
+    actor: LocationActor,
+    sourceSocket?: Socket<
+      ClientToServerEventMap,
+      ServerToClientEventMap,
+      Record<string, never>,
+      RealtimeSocketData
+    >
+  ): Promise<LocationStopResult> => {
+    const result = await locationService.handleLocationStop(actor);
+    if (!result.ok) {
+      return result;
+    }
+
+    guardianAnomalyService.clearParticipantMemory(actor.participantId);
+
+    const roomCh = roomChannel(actor.roomId);
+    const emitter = sourceSocket ? sourceSocket.to(roomCh) : io.to(roomCh);
+    emitter.emit(ServerToClientEvents.LOCATION_CLEARED, {
+      eventId: crypto.randomUUID(),
+      roomId: actor.roomId,
+      roomStateVersion: result.roomStateVersion,
+      serverTimestamp: result.serverTimestamp,
+      participantId: actor.participantId,
+    });
+
+    return result;
+  };
+
+  const ingestLocationUpdate = (
+    actor: LocationActor,
+    rawPayload: unknown
+  ): Promise<LocationUpdateResult> => runLocationUpdate(actor, rawPayload);
+
+  const ingestLocationStop = (actor: LocationActor): Promise<LocationStopResult> =>
+    runLocationStop(actor);
 
   guardianAnomalyService.setNotifier({
     notifySafetyAlert: (emitted) => {
@@ -390,44 +486,17 @@ export function attachRealtimeGateway(
     socket.on(ClientToServerEvents.LOCATION_UPDATE, (rawPayload: unknown) => {
       void (async () => {
         try {
-          const result = await locationService.handleLocationUpdate(
+          const result = await runLocationUpdate(
             { participantId, roomId, role },
-            rawPayload
+            rawPayload,
+            socket
           );
           if (!result.ok) {
             socket.emit(ServerToClientEvents.ERROR, {
               code: result.code,
               message: result.message,
             });
-            return;
           }
-
-          socket.to(roomCh).emit(ServerToClientEvents.TRIP_LOCATION, {
-            eventId: crypto.randomUUID(),
-            roomId,
-            roomStateVersion: result.roomStateVersion,
-            serverTimestamp: result.serverTimestamp,
-            location: result.location,
-          });
-
-          // Evaluate SAFE_TRIP advisory anomalies asynchronously so live GPS delivery is never blocked.
-          void guardianAnomalyService
-            .evaluateAfterLocationUpdate({
-              roomId,
-              participantId,
-              location: result.location,
-              rawAccuracyM: result.rawAccuracyM,
-              heartbeatOnly: result.heartbeatOnly,
-            })
-            .catch((err: unknown) => {
-              logger.warn(
-                {
-                  event: "guardian_anomaly_eval_error",
-                  errorName: err instanceof Error ? err.name : "UnknownError",
-                },
-                "Guardian anomaly evaluation failed"
-              );
-            });
         } catch {
           socket.emit(ServerToClientEvents.ERROR, {
             code: "INTERNAL_ERROR",
@@ -440,28 +509,13 @@ export function attachRealtimeGateway(
     socket.on(ClientToServerEvents.LOCATION_STOP, () => {
       void (async () => {
         try {
-          const result = await locationService.handleLocationStop({
-            participantId,
-            roomId,
-            role,
-          });
+          const result = await runLocationStop({ participantId, roomId, role }, socket);
           if (!result.ok) {
             socket.emit(ServerToClientEvents.ERROR, {
               code: result.code,
               message: result.message,
             });
-            return;
           }
-
-          guardianAnomalyService.clearParticipantMemory(participantId);
-
-          socket.to(roomCh).emit(ServerToClientEvents.LOCATION_CLEARED, {
-            eventId: crypto.randomUUID(),
-            roomId,
-            roomStateVersion: result.roomStateVersion,
-            serverTimestamp: result.serverTimestamp,
-            participantId,
-          });
         } catch {
           socket.emit(ServerToClientEvents.ERROR, {
             code: "INTERNAL_ERROR",
@@ -779,6 +833,8 @@ export function attachRealtimeGateway(
     notifyParticipantRemoved,
     notifySafetyAlert,
     onTripRouteUpdated,
+    ingestLocationUpdate,
+    ingestLocationStop,
     close: () =>
       new Promise<void>((resolve, reject) => {
         socketsByParticipant.clear();

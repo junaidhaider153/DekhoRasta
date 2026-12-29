@@ -1,10 +1,17 @@
+import {
+  HttpLocationStopResponseSchema,
+  HttpLocationUpdateResponseSchema,
+  type ErrorCodeSchema,
+} from "@rastalive/contracts";
 import { Router } from "express";
+import type { z } from "zod";
 import type { AppConfig } from "../../config";
 import type { PrismaClient } from "../../generated/prisma/client";
 import {
   createAuthSessionMiddleware,
   getParticipantSession,
 } from "../../middleware/authSession";
+import { AppError } from "../../middleware/errorHandler";
 import {
   createTripRateLimiters,
   type RateLimitOverrideOptions,
@@ -13,8 +20,31 @@ import {
   PushNotificationService,
   type PushDeliveryAdapter,
 } from "../guardian/pushDeliveryService";
+import { LocationService } from "../location/locationService";
 import type { PurgeRoomNotifier } from "./purgeRoom";
 import { TripRoomService } from "./tripRoomService";
+
+type ErrorCode = z.infer<typeof ErrorCodeSchema>;
+
+function mapLocationErrorToStatus(code: ErrorCode): number {
+  switch (code) {
+    case "VALIDATION_ERROR":
+      return 400;
+    case "UNAUTHORIZED":
+      return 401;
+    case "FORBIDDEN":
+    case "PARTICIPANT_REMOVED":
+      return 403;
+    case "TRIP_NOT_FOUND":
+      return 404;
+    case "TRIP_ENDED":
+      return 410;
+    case "RATE_LIMITED":
+      return 429;
+    default:
+      return 500;
+  }
+}
 
 export interface TripRoomRouterDeps {
   getPrisma: () => PrismaClient;
@@ -27,6 +57,10 @@ export interface TripRoomRouterDeps {
 export function createTripRoomRouter(deps: TripRoomRouterDeps): Router {
   const router = Router();
   const service = new TripRoomService(deps);
+  const fallbackLocationService = new LocationService({
+    getPrisma: deps.getPrisma,
+    config: deps.config,
+  });
   const pushService = new PushNotificationService({
     getPrisma: deps.getPrisma,
     config: deps.config,
@@ -218,6 +252,66 @@ export function createTripRoomRouter(deps: TripRoomRouterDeps): Router {
         rawBody: req.body,
       });
       res.status(200).json(removed);
+    }
+  );
+
+  router.post(
+    "/trips/:id/location",
+    limiters.roomAction,
+    requireParticipantSession,
+    async (req, res) => {
+      const session = getParticipantSession(res);
+      const actor = {
+        participantId: session.participantId,
+        roomId: session.roomId,
+        role: session.role,
+      };
+      const notifier = deps.getPurgeNotifier?.() ?? null;
+      const result = notifier?.ingestLocationUpdate
+        ? await notifier.ingestLocationUpdate(actor, req.body)
+        : await fallbackLocationService.handleLocationUpdate(actor, req.body);
+
+      if (!result.ok) {
+        throw new AppError(mapLocationErrorToStatus(result.code), result.code, result.message);
+      }
+
+      const body = HttpLocationUpdateResponseSchema.parse({
+        location: result.location,
+        roomStateVersion: result.roomStateVersion,
+        serverTimestamp: result.serverTimestamp,
+      });
+      res.status(200).json(body);
+    }
+  );
+
+  router.delete(
+    "/trips/:id/location",
+    limiters.roomAction,
+    requireParticipantSession,
+    async (_req, res) => {
+      const session = getParticipantSession(res);
+      const actor = {
+        participantId: session.participantId,
+        roomId: session.roomId,
+        role: session.role,
+      };
+      const notifier = deps.getPurgeNotifier?.() ?? null;
+      const result = notifier?.ingestLocationStop
+        ? await notifier.ingestLocationStop(actor)
+        : await fallbackLocationService.handleLocationStop(actor);
+
+      if (!result.ok) {
+        throw new AppError(mapLocationErrorToStatus(result.code), result.code, result.message);
+      }
+
+      const body = HttpLocationStopResponseSchema.parse({
+        cleared: true,
+        participantId: result.participantId,
+        roomId: result.roomId,
+        roomStateVersion: result.roomStateVersion,
+        serverTimestamp: result.serverTimestamp,
+      });
+      res.status(200).json(body);
     }
   );
 
