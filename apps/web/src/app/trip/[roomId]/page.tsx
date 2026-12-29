@@ -6,6 +6,8 @@ import { useParams, useRouter } from "next/navigation";
 import type { Socket } from "socket.io-client";
 import {
   ClientToServerEvents,
+  GuidePinCreatedEventSchema,
+  GuidePinExpiredEventSchema,
   LocationClearedEventSchema,
   ParticipantStatusEventSchema,
   RoadFlareCreatedEventSchema,
@@ -19,6 +21,7 @@ import {
   classifyAccuracy,
   googleMapsDeepLink,
   haversineMeters,
+  type GuideWaypointDto,
   type ParticipantDto,
   type RoadFlareDto,
   type TripSnapshot,
@@ -26,6 +29,7 @@ import {
 import { ActiveFlareBanner } from "@/components/ActiveFlareBanner";
 import { EndTripModal } from "@/components/EndTripModal";
 import { FlareBar } from "@/components/FlareBar";
+import { GuidePinDrawer } from "@/components/GuidePinDrawer";
 import { LiveTripMap } from "@/components/LiveTripMap";
 import { ShareInviteModal } from "@/components/ShareInviteModal";
 import {
@@ -35,6 +39,7 @@ import {
   triggerFlareAlertFeedback,
   type AudioContextLike,
 } from "@/lib/flareHelpers";
+import { canRoleManageGuidePins, filterActiveGuidePins } from "@/lib/guidePinHelpers";
 import {
   ApiClientError,
   createOrRotateInvite,
@@ -52,7 +57,12 @@ import {
   type GeoTrackerStatus,
   type LocationUpdatePayload,
 } from "@/lib/geoTracker";
-import { computeDualAges, formatDirectDistance, formatDualAgeBadge } from "@/lib/mapHelpers";
+import {
+  computeDualAges,
+  formatDirectDistance,
+  formatDualAgeBadge,
+  type LatLngPoint,
+} from "@/lib/mapHelpers";
 import {
   canRoleShareLocation,
   cleanupRoomClientState,
@@ -94,6 +104,9 @@ export default function TripRoomPage() {
   const [shareModalOpen, setShareModalOpen] = useState(false);
   const [rotatingInvite, setRotatingInvite] = useState(false);
   const [rotateInviteError, setRotateInviteError] = useState<string | null>(null);
+  const [guideInviteUrl, setGuideInviteUrl] = useState<string | null>(null);
+  const [creatingGuideInvite, setCreatingGuideInvite] = useState(false);
+  const [guideInviteError, setGuideInviteError] = useState<string | null>(null);
   const [endModalOpen, setEndModalOpen] = useState(false);
   const [endingTrip, setEndingTrip] = useState(false);
   const [endTripError, setEndTripError] = useState<string | null>(null);
@@ -104,6 +117,9 @@ export default function TripRoomPage() {
   const [snapshot, setSnapshot] = useState<TripSnapshot | null>(null);
   const [participantsById, setParticipantsById] = useState<Record<string, ParticipantDto>>({});
   const [flaresById, setFlaresById] = useState<Record<string, RoadFlareDto>>({});
+  const [guidePinsById, setGuidePinsById] = useState<Record<string, GuideWaypointDto>>({});
+  const [pinPlacementMode, setPinPlacementMode] = useState(false);
+  const [draftPinCoords, setDraftPinCoords] = useState<LatLngPoint | null>(null);
   const [viewerCount, setViewerCount] = useState(0);
   const [selectedParticipantId, setSelectedParticipantId] = useState<string | null>(null);
   const [activeSocket, setActiveSocket] = useState<Socket | null>(null);
@@ -281,6 +297,12 @@ export default function TripRoomPage() {
       nextFlares[flare.id] = flare;
     }
     setFlaresById(nextFlares);
+
+    const nextPins: Record<string, GuideWaypointDto> = {};
+    for (const pin of nextSnap.activeGuidePins) {
+      nextPins[pin.id] = pin;
+    }
+    setGuidePinsById(nextPins);
   }, []);
 
   const handleTerminalExit = useCallback(
@@ -557,6 +579,25 @@ export default function TripRoomPage() {
       });
     });
 
+    socket.on(ServerToClientEvents.GUIDEPIN_CREATED, (raw: unknown) => {
+      const parsed = GuidePinCreatedEventSchema.safeParse(raw);
+      if (!parsed.success) return;
+      const { pin } = parsed.data;
+      setGuidePinsById((prev) => ({ ...prev, [pin.id]: pin }));
+    });
+
+    socket.on(ServerToClientEvents.GUIDEPIN_EXPIRED, (raw: unknown) => {
+      const parsed = GuidePinExpiredEventSchema.safeParse(raw);
+      if (!parsed.success) return;
+      const { pinId } = parsed.data;
+      setGuidePinsById((prev) => {
+        if (!(pinId in prev)) return prev;
+        const next = { ...prev };
+        delete next[pinId];
+        return next;
+      });
+    });
+
     socket.on(ServerToClientEvents.TRIP_ENDED, (raw: unknown) => {
       const parsed = TripTerminalEventSchema.safeParse(raw);
       if (parsed.success) {
@@ -602,6 +643,37 @@ export default function TripRoomPage() {
   const handleResolveFlare = useCallback((flareId: string) => {
     socketRef.current?.emit(ClientToServerEvents.ROADFLARE_RESOLVE, { flareId });
   }, []);
+
+  const handleExpireGuidePin = useCallback((pinId: string) => {
+    socketRef.current?.emit(ClientToServerEvents.GUIDEPIN_EXPIRE, { pinId });
+  }, []);
+
+  const handleCreateGuideInvite = useCallback(async () => {
+    if (!session || session.role !== "CREATOR" || creatingGuideInvite) return;
+    setCreatingGuideInvite(true);
+    setGuideInviteError(null);
+    try {
+      const res = await createOrRotateInvite(session.roomId, session.sessionToken, {
+        purpose: "GUIDE_JOIN",
+        rotate: true,
+      });
+      setGuideInviteUrl(res.inviteUrl);
+      setInfoNotice("Co-pilot Guide invite link generated. Share it privately with your Guide.");
+    } catch (err) {
+      if (err instanceof ApiClientError) {
+        const ui = mapErrorToUiState(err.code);
+        if (ui.clearSession) {
+          handleTerminalExit(err.code);
+          return;
+        }
+        setGuideInviteError(ui.description);
+      } else {
+        setGuideInviteError("Could not generate Guide invite link. Check your connection.");
+      }
+    } finally {
+      setCreatingGuideInvite(false);
+    }
+  }, [session, creatingGuideInvite, handleTerminalExit]);
 
   const handlePrimeAudio = useCallback(() => {
     primeAudioContext(audioCtxRef);
@@ -878,6 +950,10 @@ export default function TripRoomPage() {
     return filterActiveFlares(Object.values(flaresById), nowMs, serverOffsetMs);
   }, [flaresById, nowMs, serverOffsetMs]);
 
+  const visibleActiveGuidePins = useMemo(() => {
+    return filterActiveGuidePins(Object.values(guidePinsById), nowMs, serverOffsetMs);
+  }, [guidePinsById, nowMs, serverOffsetMs]);
+
   const selfCoords = useMemo(() => {
     if (!session) return null;
     const selfLoc = participantsById[session.participantId]?.location;
@@ -966,8 +1042,10 @@ export default function TripRoomPage() {
   }
 
   const isCreator = session.role === "CREATOR";
+  const isGuideMeRoom = snapshot?.mode === "GUIDE_ME";
   const canShare = canRoleShareLocation(session.role);
-  const canSendFlare = canRoleSendFlare(session.role);
+  const canSendFlare = canRoleSendFlare(session.role) && session.role !== "GUIDE";
+  const canManageGuidePins = canRoleManageGuidePins(snapshot?.mode, session.role);
   const isSharingActive = geoStatus.state === "STARTING" || geoStatus.state === "SHARING";
   const effectiveShortCode = creatorShortCode ?? snapshot?.shortCode ?? null;
   const effectiveExpiresAt = snapshot?.expiresAt ?? session.expiresAt;
@@ -1213,15 +1291,36 @@ export default function TripRoomPage() {
           onSelectParticipant={setSelectedParticipantId}
           destination={snapshot?.destination ?? null}
           activeFlares={visibleActiveFlares}
+          activeGuidePins={visibleActiveGuidePins}
+          pinPlacementMode={canManageGuidePins && pinPlacementMode}
+          draftPinCoords={draftPinCoords}
+          onMapTapForPin={(coords) => setDraftPinCoords(coords)}
         />
       </div>
 
-      {/* Bottom Convoy Tray (Share/Stop toggle + Participant Strip with Direct distance) */}
+      {/* Bottom Convoy Tray (Guide Pins + Flares + Share/Stop toggle + Participant Strip) */}
       <section
         aria-label="Convoy controls and participants"
         className="border-t border-slate-800 bg-slate-900/95 px-3 py-2.5 sm:px-4"
       >
-        {/* Durable Road Flare Bar (hidden for VIEWER roles) */}
+        {/* GUIDE_ME Temporary Directional Pins Drawer */}
+        {isGuideMeRoom ? (
+          <GuidePinDrawer
+            socket={activeSocket}
+            activePins={visibleActiveGuidePins}
+            canManagePins={canManageGuidePins}
+            pinPlacementMode={pinPlacementMode}
+            draftCoords={draftPinCoords}
+            nowMs={nowMs}
+            serverOffsetMs={serverOffsetMs}
+            onTogglePlacementMode={setPinPlacementMode}
+            onClearDraftCoords={() => setDraftPinCoords(null)}
+            onExpirePin={handleExpireGuidePin}
+            onOpenGoogleMaps={handleOpenGoogleMaps}
+          />
+        ) : null}
+
+        {/* Durable Road Flare Bar (hidden for VIEWER & non-sharing GUIDE roles) */}
         {canSendFlare ? (
           <div className="mb-2.5 border-b border-slate-800/80 pb-2">
             <FlareBar
@@ -1259,7 +1358,9 @@ export default function TripRoomPage() {
             )
           ) : (
             <div className="inline-flex min-h-[44px] items-center rounded-xl border border-slate-700 bg-slate-950 px-3.5 text-xs font-medium text-slate-300">
-              View-only mode · GPS sharing disabled for viewers
+              {session.role === "GUIDE"
+                ? "Co-pilot Guide mode · Drop turn pins on the map (GPS sharing off)"
+                : "View-only mode · GPS sharing disabled for viewers"}
             </div>
           )}
 
@@ -1406,12 +1507,17 @@ export default function TripRoomPage() {
         open={shareModalOpen}
         onClose={() => setShareModalOpen(false)}
         title={snapshot?.title ?? "DekhoRasta Convoy"}
+        mode={snapshot?.mode ?? "CONVOY"}
         inviteUrl={creatorInviteUrl}
         shortCode={effectiveShortCode}
         expiresAt={effectiveExpiresAt}
         onRotateInvite={handleRotateInvite}
         rotating={rotatingInvite}
         rotateError={rotateInviteError}
+        guideInviteUrl={guideInviteUrl}
+        onCreateGuideInvite={isGuideMeRoom ? handleCreateGuideInvite : undefined}
+        creatingGuideInvite={creatingGuideInvite}
+        guideInviteError={guideInviteError}
       />
 
       <EndTripModal

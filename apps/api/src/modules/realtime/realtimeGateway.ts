@@ -22,6 +22,7 @@ import {
 import type { AppConfig } from "../../config";
 import type { PrismaClient, VehicleType } from "../../generated/prisma/client";
 import { FlareService } from "../flare/flareService";
+import { GuidePinService } from "../guide-pin/guidePinService";
 import { LocationService } from "../location/locationService";
 import { verifyParticipantJwt } from "../participant/sessionJwt";
 import type {
@@ -56,6 +57,7 @@ export interface RealtimeGatewayHandle extends PurgeRoomNotifier {
   >;
   locationService: LocationService;
   flareService: FlareService;
+  guidePinService: GuidePinService;
   close(): Promise<void>;
 }
 
@@ -75,6 +77,7 @@ export function attachRealtimeGateway(
   const tripRoomService = new TripRoomService({ config, getPrisma });
   const locationService = new LocationService({ config, getPrisma });
   const flareService = new FlareService({ config, getPrisma });
+  const guidePinService = new GuidePinService({ config, getPrisma });
 
   const io = new Server<
     ClientToServerEventMap,
@@ -474,6 +477,91 @@ export function attachRealtimeGateway(
       })();
     });
 
+    socket.on(
+      ClientToServerEvents.GUIDEPIN_CREATE,
+      (
+        rawPayload: unknown,
+        ack?: (res: { ok: boolean; pinId?: string; error?: string }) => void
+      ) => {
+        void (async () => {
+          try {
+            const result = await guidePinService.createGuidePin(
+              { participantId, roomId, role },
+              rawPayload
+            );
+
+            if (!result.ok) {
+              const maybeKey =
+                rawPayload &&
+                typeof rawPayload === "object" &&
+                typeof (rawPayload as Record<string, unknown>)["idempotencyKey"] === "string"
+                  ? ((rawPayload as Record<string, unknown>)["idempotencyKey"] as string)
+                  : undefined;
+
+              socket.emit(ServerToClientEvents.ERROR, {
+                code: result.code,
+                message: result.message,
+                ...(maybeKey ? { idempotencyKey: maybeKey } : {}),
+              });
+              ack?.({ ok: false, error: result.code });
+              return;
+            }
+
+            // Persist-before-ack: PostgreSQL COMMIT has already succeeded before ack or broadcast.
+            ack?.({ ok: true, pinId: result.pin.id });
+
+            if (!result.duplicate) {
+              io.to(roomCh).emit(ServerToClientEvents.GUIDEPIN_CREATED, {
+                eventId: crypto.randomUUID(),
+                roomId,
+                roomStateVersion: result.roomStateVersion,
+                serverTimestamp: result.serverTimestamp,
+                pin: result.pin,
+              });
+            }
+          } catch {
+            socket.emit(ServerToClientEvents.ERROR, {
+              code: "INTERNAL_ERROR",
+              message: "Unable to create Guide pin.",
+            });
+            ack?.({ ok: false, error: "INTERNAL_ERROR" });
+          }
+        })();
+      }
+    );
+
+    socket.on(ClientToServerEvents.GUIDEPIN_EXPIRE, (rawPayload: unknown) => {
+      void (async () => {
+        try {
+          const result = await guidePinService.expireGuidePin(
+            { participantId, roomId, role },
+            rawPayload
+          );
+
+          if (!result.ok) {
+            socket.emit(ServerToClientEvents.ERROR, {
+              code: result.code,
+              message: result.message,
+            });
+            return;
+          }
+
+          io.to(roomCh).emit(ServerToClientEvents.GUIDEPIN_EXPIRED, {
+            eventId: crypto.randomUUID(),
+            roomId,
+            roomStateVersion: result.roomStateVersion,
+            serverTimestamp: result.serverTimestamp,
+            pinId: result.pinId,
+          });
+        } catch {
+          socket.emit(ServerToClientEvents.ERROR, {
+            code: "INTERNAL_ERROR",
+            message: "Unable to clear Guide pin.",
+          });
+        }
+      })();
+    });
+
     socket.on("disconnect", () => {
       const set = socketsByParticipant.get(participantId);
       if (set) {
@@ -537,6 +625,7 @@ export function attachRealtimeGateway(
     for (const sock of roomSockets) {
       locationService.clearParticipantMemory(sock.data.participantId);
       flareService.clearParticipantMemory(sock.data.participantId);
+      guidePinService.clearParticipantMemory(sock.data.participantId);
       socketsByParticipant.delete(sock.data.participantId);
     }
 
@@ -566,6 +655,7 @@ export function attachRealtimeGateway(
 
     locationService.clearParticipantMemory(payload.participantId);
     flareService.clearParticipantMemory(payload.participantId);
+    guidePinService.clearParticipantMemory(payload.participantId);
     socketsByParticipant.delete(payload.participantId);
 
     const viewerCount = await countOnlineViewers(payload.roomId);
@@ -609,6 +699,7 @@ export function attachRealtimeGateway(
     io,
     locationService,
     flareService,
+    guidePinService,
     notifyRoomPurged,
     notifyParticipantRemoved,
     close: () =>

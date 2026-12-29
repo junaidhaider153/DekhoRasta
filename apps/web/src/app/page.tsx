@@ -43,7 +43,8 @@ const DEFAULT_STYLE_URL = "https://tiles.openfreemap.org/styles/liberty";
 export default function HomePage() {
   const router = useRouter();
 
-  // Create CONVOY room state
+  // Create room state (CONVOY or GUIDE_ME; SAFE_TRIP remains P2-only)
+  const [selectedMode, setSelectedMode] = useState<"CONVOY" | "GUIDE_ME">("CONVOY");
   const [creatorDisplayName, setCreatorDisplayName] = useState("");
   const [title, setTitle] = useState("");
   const [vehicleType, setVehicleType] = useState<VehicleType>("CAR");
@@ -127,7 +128,9 @@ export default function HomePage() {
       return;
     }
 
-    const effectiveTitle = title.trim() || `${trimmedName}'s Convoy`;
+    const effectiveTitle =
+      title.trim() ||
+      (selectedMode === "GUIDE_ME" ? `${trimmedName}'s Guide Trip` : `${trimmedName}'s Convoy`);
     if (effectiveTitle.length < 2) {
       setCreateError("Trip title must be at least 2 characters.");
       return;
@@ -141,7 +144,7 @@ export default function HomePage() {
     setCreating(true);
     try {
       const response = await createTrip({
-        mode: "CONVOY",
+        mode: selectedMode,
         title: effectiveTitle,
         creatorDisplayName: trimmedName,
         vehicleType,
@@ -318,25 +321,60 @@ export default function HomePage() {
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-base font-semibold text-slate-50">Start a Trip Room</h2>
-          <span className="text-[11px] text-slate-400">Up to 15 live vehicles</span>
+          <span className="text-[11px] text-slate-400">
+            {selectedMode === "GUIDE_ME"
+              ? "Up to 5 vehicles + 1 remote Guide"
+              : "Up to 15 live vehicles"}
+          </span>
         </div>
 
         {/* Mode Selector (UI_SPEC.md Screen 1 / ADR-016) */}
-        <div className="mt-3 grid grid-cols-3 gap-2">
-          <div className="rounded-xl border border-emerald-500/60 bg-emerald-950/40 p-2.5 text-left">
-            <div className="text-xs font-semibold text-emerald-300">Convoy</div>
-            <div className="mt-0.5 text-[11px] text-slate-300">Active</div>
-          </div>
-          <div
-            aria-disabled="true"
-            className="rounded-xl border border-slate-800 bg-slate-950/60 p-2.5 text-left opacity-60"
+        <div className="mt-3 grid grid-cols-3 gap-2" role="radiogroup" aria-label="Trip mode">
+          <button
+            type="button"
+            role="radio"
+            aria-checked={selectedMode === "CONVOY"}
+            onClick={() => setSelectedMode("CONVOY")}
+            className={`min-h-[56px] rounded-xl border p-2.5 text-left transition ${
+              selectedMode === "CONVOY"
+                ? "border-emerald-500/70 bg-emerald-950/45 ring-1 ring-emerald-500/40"
+                : "border-slate-800 bg-slate-950/60 hover:border-slate-700"
+            }`}
           >
-            <div className="text-xs font-semibold text-slate-300">Guide Me</div>
-            <div className="mt-0.5 text-[11px] text-slate-400">Coming soon</div>
-          </div>
+            <div
+              className={`text-xs font-semibold ${
+                selectedMode === "CONVOY" ? "text-emerald-300" : "text-slate-200"
+              }`}
+            >
+              Convoy
+            </div>
+            <div className="mt-0.5 text-[11px] text-slate-400">Group drive</div>
+          </button>
+
+          <button
+            type="button"
+            role="radio"
+            aria-checked={selectedMode === "GUIDE_ME"}
+            onClick={() => setSelectedMode("GUIDE_ME")}
+            className={`min-h-[56px] rounded-xl border p-2.5 text-left transition ${
+              selectedMode === "GUIDE_ME"
+                ? "border-indigo-500/80 bg-indigo-950/45 ring-1 ring-indigo-500/40"
+                : "border-slate-800 bg-slate-950/60 hover:border-slate-700"
+            }`}
+          >
+            <div
+              className={`text-xs font-semibold ${
+                selectedMode === "GUIDE_ME" ? "text-indigo-300" : "text-slate-200"
+              }`}
+            >
+              Guide Me
+            </div>
+            <div className="mt-0.5 text-[11px] text-slate-400">Co-pilot pins</div>
+          </button>
+
           <div
             aria-disabled="true"
-            className="rounded-xl border border-slate-800 bg-slate-950/60 p-2.5 text-left opacity-60"
+            className="min-h-[56px] rounded-xl border border-slate-800 bg-slate-950/60 p-2.5 text-left opacity-60"
           >
             <div className="text-xs font-semibold text-slate-300">Safe Trip</div>
             <div className="mt-0.5 text-[11px] text-slate-400">Mobile app (P2)</div>
@@ -483,9 +521,19 @@ export default function HomePage() {
           <button
             type="submit"
             disabled={creating}
-            className="min-h-[54px] w-full rounded-xl bg-emerald-600 px-5 text-base font-semibold text-white shadow transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-60"
+            className={`min-h-[54px] w-full rounded-xl px-5 text-base font-semibold text-white shadow transition disabled:cursor-not-allowed disabled:opacity-60 ${
+              selectedMode === "GUIDE_ME"
+                ? "bg-indigo-600 hover:bg-indigo-500"
+                : "bg-emerald-600 hover:bg-emerald-500"
+            }`}
           >
-            {creating ? "Creating Convoy Room..." : "Create Convoy Room"}
+            {creating
+              ? selectedMode === "GUIDE_ME"
+                ? "Creating Guide Me Room..."
+                : "Creating Convoy Room..."
+              : selectedMode === "GUIDE_ME"
+                ? "Create Guide Me Room"
+                : "Create Convoy Room"}
           </button>
 
           <p className="text-center text-[11px] text-slate-400">

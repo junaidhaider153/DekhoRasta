@@ -9,7 +9,7 @@ room:
   # SAFE_TRIP is strictly forbidden from short codes (ADR-007 + DB CHECK)
   short_code_allowed_modes: ["CONVOY", "GUIDE_ME"]
   # Modes the API will create. SAFE_TRIP is added only when the Phase 2 native sender ships (ADR-016).
-  enabled_modes: ["CONVOY"]                                # T1.11 adds GUIDE_ME once pins exist
+  enabled_modes: ["CONVOY", "GUIDE_ME"]                    # Release 0.2: CONVOY + GUIDE_ME live; SAFE_TRIP P2 only
   ended_room_tombstone_hours: 24                           # Then the room row is hard-deleted (cascade)
   expiry_sweep_interval_sec: 60
   invite_token_bytes: 24                                   # 192-bit cryptographic entropy

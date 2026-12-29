@@ -122,7 +122,7 @@ export class TripRoomService {
         },
         guideWaypoints: {
           where: { active: true, expiresAt: { gt: now } },
-          orderBy: { createdAt: "desc" },
+          orderBy: { createdAt: "asc" },
         },
         safetyAlerts: {
           where: { status: "OPEN" },

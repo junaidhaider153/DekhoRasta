@@ -1,33 +1,44 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import type { TripMode } from "@rastalive/contracts";
 import QRCode from "qrcode";
 
 export interface ShareInviteModalProps {
   open: boolean;
   onClose: () => void;
   title: string;
+  mode?: TripMode;
   inviteUrl: string | null;
   shortCode: string | null;
   expiresAt: string;
   onRotateInvite?: () => Promise<void>;
   rotating?: boolean;
   rotateError?: string | null;
+  guideInviteUrl?: string | null;
+  onCreateGuideInvite?: () => Promise<void>;
+  creatingGuideInvite?: boolean;
+  guideInviteError?: string | null;
 }
 
 export function ShareInviteModal({
   open,
   onClose,
   title,
+  mode = "CONVOY",
   inviteUrl,
   shortCode,
   expiresAt,
   onRotateInvite,
   rotating = false,
   rotateError = null,
+  guideInviteUrl = null,
+  onCreateGuideInvite,
+  creatingGuideInvite = false,
+  guideInviteError = null,
 }: ShareInviteModalProps) {
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
-  const [copiedTarget, setCopiedTarget] = useState<"link" | "code" | null>(null);
+  const [copiedTarget, setCopiedTarget] = useState<"link" | "code" | "guide" | null>(null);
 
   useEffect(() => {
     if (!open || !inviteUrl) {
@@ -53,7 +64,7 @@ export function ShareInviteModal({
     };
   }, [open, inviteUrl]);
 
-  const handleCopy = useCallback(async (text: string, target: "link" | "code") => {
+  const handleCopy = useCallback(async (text: string, target: "link" | "code" | "guide") => {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedTarget(target);
@@ -74,9 +85,9 @@ export function ShareInviteModal({
       role="dialog"
       aria-modal="true"
       aria-label="Share trip invite"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-950/80 p-4 backdrop-blur-xs"
     >
-      <div className="w-full max-w-md rounded-2xl border border-slate-700 bg-slate-900 p-5 shadow-2xl">
+      <div className="my-auto max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-700 bg-slate-900 p-5 shadow-2xl">
         <div className="flex items-start justify-between gap-3">
           <div>
             <h2 className="text-lg font-semibold text-slate-50">Invite Convoy Members</h2>
@@ -150,6 +161,67 @@ export function ShareInviteModal({
               </p>
             </div>
           )}
+
+          {mode === "GUIDE_ME" && onCreateGuideInvite ? (
+            <div className="rounded-xl border border-indigo-500/50 bg-indigo-950/35 p-3.5">
+              <div className="flex items-start justify-between gap-2">
+                <div className="text-xs text-indigo-100">
+                  <div className="font-semibold text-indigo-200">
+                    Co-Pilot Guide Invite (Private #t= Link)
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-indigo-200/80">
+                    Assigns the <strong>GUIDE</strong> role — can drop up to 3 directional turn
+                    pins on the map (separate from traveler/viewer invites above).
+                  </p>
+                </div>
+              </div>
+
+              {guideInviteUrl ? (
+                <div className="mt-2.5 space-y-2">
+                  <p
+                    data-testid="guide-invite-url"
+                    className="truncate rounded bg-slate-950 px-2.5 py-2 font-mono text-[11px] text-indigo-200"
+                  >
+                    {guideInviteUrl}
+                  </p>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleCopy(guideInviteUrl, "guide")}
+                      className="min-h-[42px] flex-1 rounded-lg bg-indigo-600 px-3 text-xs font-semibold text-white hover:bg-indigo-500"
+                    >
+                      {copiedTarget === "guide" ? "Guide link copied!" : "Copy Guide Link"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={creatingGuideInvite}
+                      onClick={() => void onCreateGuideInvite()}
+                      className="min-h-[42px] shrink-0 rounded-lg border border-indigo-400/50 bg-indigo-950 px-3 text-xs font-semibold text-indigo-200 hover:bg-indigo-900 disabled:opacity-50"
+                    >
+                      {creatingGuideInvite ? "Rotating..." : "Rotate"}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={creatingGuideInvite}
+                  onClick={() => void onCreateGuideInvite()}
+                  className="mt-3 min-h-[44px] w-full rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+                >
+                  {creatingGuideInvite
+                    ? "Generating Guide Link..."
+                    : "Generate Co-Pilot Guide Link"}
+                </button>
+              )}
+
+              {guideInviteError ? (
+                <p role="alert" className="mt-2 text-xs text-red-300">
+                  {guideInviteError}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
 
           {onRotateInvite ? (
             <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3">

@@ -12,6 +12,7 @@ import {
 import "maplibre-gl/dist/maplibre-gl.css";
 import {
   classifyAccuracy,
+  type GuideWaypointDto,
   type ParticipantDto,
   type RoadFlareDto,
 } from "@rastalive/contracts";
@@ -49,6 +50,10 @@ export interface LiveTripMapProps {
   onSelectParticipant?: (participantId: string | null) => void;
   destination?: MapDestination | null;
   activeFlares?: RoadFlareDto[];
+  activeGuidePins?: GuideWaypointDto[];
+  pinPlacementMode?: boolean;
+  draftPinCoords?: LatLngPoint | null;
+  onMapTapForPin?: (coords: LatLngPoint) => void;
 }
 
 interface MarkerAnimState {
@@ -208,6 +213,10 @@ export function LiveTripMap({
   onSelectParticipant,
   destination,
   activeFlares,
+  activeGuidePins,
+  pinPlacementMode = false,
+  draftPinCoords = null,
+  onMapTapForPin,
 }: LiveTripMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
@@ -215,12 +224,18 @@ export function LiveTripMap({
   const markersRef = useRef<Map<string, MarkerAnimState>>(new Map());
   const destMarkerRef = useRef<Marker | null>(null);
   const flareMarkersRef = useRef<Map<string, Marker>>(new Map());
+  const guidePinMarkersRef = useRef<Map<string, Marker>>(new Map());
+  const draftPinMarkerRef = useRef<Marker | null>(null);
   const rafIdRef = useRef<number | null>(null);
   const hasAutoFittedRef = useRef(false);
   const onSelectRef = useRef(onSelectParticipant);
   onSelectRef.current = onSelectParticipant;
   const selectedIdRef = useRef(selectedParticipantId);
   selectedIdRef.current = selectedParticipantId;
+  const pinPlacementRef = useRef(pinPlacementMode);
+  pinPlacementRef.current = pinPlacementMode;
+  const onMapTapForPinRef = useRef(onMapTapForPin);
+  onMapTapForPinRef.current = onMapTapForPin;
 
   const [mapUnavailableReason, setMapUnavailableReason] = useState<string | null>(null);
   const [styleVersion, setStyleVersion] = useState(0);
@@ -323,8 +338,15 @@ export function LiveTripMap({
         }
       });
 
-      map.on("click", () => {
+      map.on("click", (event) => {
         if (disposed) return;
+        if (pinPlacementRef.current) {
+          onMapTapForPinRef.current?.({
+            lat: Number(event.lngLat.lat.toFixed(6)),
+            lng: Number(event.lngLat.lng.toFixed(6)),
+          });
+          return;
+        }
         if (selectedIdRef.current) {
           onSelectRef.current?.(null);
         }
@@ -347,6 +369,7 @@ export function LiveTripMap({
 
     const markers = markersRef.current;
     const flareMarkers = flareMarkersRef.current;
+    const guidePinMarkers = guidePinMarkersRef.current;
 
     return () => {
       disposed = true;
@@ -360,6 +383,14 @@ export function LiveTripMap({
         marker.remove();
       }
       flareMarkers.clear();
+      for (const marker of guidePinMarkers.values()) {
+        marker.remove();
+      }
+      guidePinMarkers.clear();
+      if (draftPinMarkerRef.current) {
+        draftPinMarkerRef.current.remove();
+        draftPinMarkerRef.current = null;
+      }
       if (destMarkerRef.current) {
         destMarkerRef.current.remove();
         destMarkerRef.current = null;
@@ -466,6 +497,94 @@ export function LiveTripMap({
       }
     }
   }, [activeFlares, mapUnavailableReason]);
+
+  // Imperatively sync numbered Guide-Me waypoint pins (#1, #2, #3) on the map.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || mapUnavailableReason) return;
+
+    // Recreate numbered badges cleanly whenever activeGuidePins list/order changes (at most 3 pins).
+    for (const marker of guidePinMarkersRef.current.values()) {
+      marker.remove();
+    }
+    guidePinMarkersRef.current.clear();
+
+    const pins = activeGuidePins ?? [];
+    pins.forEach((pin, idx) => {
+      const wrap = document.createElement("div");
+      wrap.style.display = "flex";
+      wrap.style.flexDirection = "column";
+      wrap.style.alignItems = "center";
+      wrap.style.pointerEvents = "none";
+
+      const chip = document.createElement("div");
+      chip.style.display = "flex";
+      chip.style.alignItems = "center";
+      chip.style.gap = "5px";
+      chip.style.padding = "4px 9px";
+      chip.style.borderRadius = "9999px";
+      chip.style.backgroundColor = "rgba(67, 56, 202, 0.96)";
+      chip.style.border = "2px solid #ffffff";
+      chip.style.color = "#ffffff";
+      chip.style.fontSize = "11px";
+      chip.style.fontWeight = "700";
+      chip.style.whiteSpace = "nowrap";
+      chip.style.boxShadow = "0 2px 10px rgba(0, 0, 0, 0.5)";
+
+      const num = document.createElement("span");
+      num.style.display = "inline-flex";
+      num.style.alignItems = "center";
+      num.style.justifyContent = "center";
+      num.style.width = "16px";
+      num.style.height = "16px";
+      num.style.borderRadius = "9999px";
+      num.style.backgroundColor = "#eef2ff";
+      num.style.color = "#312e81";
+      num.style.fontSize = "10px";
+      num.style.fontWeight = "800";
+      num.textContent = String(idx + 1);
+
+      const text = document.createElement("span");
+      text.textContent = pin.label;
+
+      chip.appendChild(num);
+      chip.appendChild(text);
+      wrap.appendChild(chip);
+
+      const marker = new Marker({ element: wrap, anchor: "bottom" })
+        .setLngLat([pin.lng, pin.lat])
+        .addTo(map);
+      guidePinMarkersRef.current.set(pin.id, marker);
+    });
+  }, [activeGuidePins, mapUnavailableReason]);
+
+  // Cursor & draft pin marker while placing a Guide Pin.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || mapUnavailableReason) return;
+
+    map.getCanvas().style.cursor = pinPlacementMode ? "crosshair" : "";
+
+    if (draftPinMarkerRef.current) {
+      draftPinMarkerRef.current.remove();
+      draftPinMarkerRef.current = null;
+    }
+
+    if (pinPlacementMode && draftPinCoords) {
+      const dot = document.createElement("div");
+      dot.style.width = "20px";
+      dot.style.height = "20px";
+      dot.style.borderRadius = "9999px";
+      dot.style.backgroundColor = "#818cf8";
+      dot.style.border = "3px solid #ffffff";
+      dot.style.boxShadow = "0 0 0 6px rgba(129, 140, 248, 0.45)";
+      dot.style.pointerEvents = "none";
+
+      draftPinMarkerRef.current = new Marker({ element: dot, anchor: "center" })
+        .setLngLat([draftPinCoords.lng, draftPinCoords.lat])
+        .addTo(map);
+    }
+  }, [pinPlacementMode, draftPinCoords, mapUnavailableReason]);
 
   // Resolve active reference participant: defaults to local user when they have a valid GPS fix.
   const referenceParticipant = useMemo(() => {
@@ -667,8 +786,13 @@ export function LiveTripMap({
     if (destination && Number.isFinite(destination.lat) && Number.isFinite(destination.lng)) {
       pts.push({ lat: destination.lat, lng: destination.lng });
     }
+    for (const pin of activeGuidePins ?? []) {
+      if (Number.isFinite(pin.lat) && Number.isFinite(pin.lng)) {
+        pts.push({ lat: pin.lat, lng: pin.lng });
+      }
+    }
     return pts;
-  }, [participants, destination]);
+  }, [participants, destination, activeGuidePins]);
 
   const handleRecenter = useCallback(() => {
     const map = mapRef.current;
@@ -786,6 +910,13 @@ export function LiveTripMap({
   return (
     <div className="relative h-full w-full">
       <div ref={containerRef} className="h-full w-full" aria-label="Live convoy map" />
+
+      {/* Pin placement helper pill */}
+      {pinPlacementMode ? (
+        <div className="pointer-events-none absolute left-1/2 top-3 z-20 -translate-x-1/2 rounded-full border border-indigo-400/70 bg-indigo-950/95 px-3.5 py-1.5 text-xs font-semibold text-indigo-100 shadow-lg">
+          {draftPinCoords ? "Pin placed — confirm label below" : "Tap map to place Guide Pin"}
+        </div>
+      ) : null}
 
       {/* Selected Car Direct-Distance Callout */}
       {selectedCallout ? (

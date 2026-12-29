@@ -38,7 +38,8 @@ describe("Fail-fast config loader (T1.2)", () => {
     const cfg = loadAppConfig(VALID_ENV);
     expect(cfg.env.corsOrigin).toBe("https://dekhorasta.vercel.app");
     expect(cfg.env.publicWebUrl).toBe("https://dekhorasta.vercel.app");
-    expect(cfg.tripPolicy.room.enabled_modes).toEqual(["CONVOY"]);
+    expect(cfg.tripPolicy.room.enabled_modes).toEqual(["CONVOY", "GUIDE_ME"]);
+    expect(cfg.tripPolicy.room.enabled_modes).not.toContain("SAFE_TRIP");
     expect(cfg.tripPolicy.room.short_code_allowed_modes).not.toContain("SAFE_TRIP");
     expect(cfg.tripPolicy.credentials.jwt_algorithm).toBe("HS256");
     expect(cfg.geospatial.freshness_ui_thresholds_sec.live_max_sec).toBe(15);
