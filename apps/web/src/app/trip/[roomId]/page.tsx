@@ -1183,6 +1183,17 @@ export default function TripRoomPage() {
                         </span>
                       )}
 
+                      <span
+                        className="text-[10px] text-slate-400"
+                        title={`Last seen: ${p.lastSeenAt}`}
+                      >
+                        · {new Date(p.lastSeenAt).toLocaleTimeString([], {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                          second: "2-digit",
+                        })}
+                      </span>
+
                       {accTier === "APPROXIMATE" || accTier === "DEGRADED" ? (
                         <span className="rounded bg-slate-800 px-1.5 py-0.5 text-amber-200">
                           {accTier.toLowerCase()} (±{Math.round(loc.accuracyM)}m)
@@ -1190,14 +1201,18 @@ export default function TripRoomPage() {
                       ) : null}
                     </div>
                   ) : (
-                    <div className="text-[11px] text-slate-500">
+                    <div className="text-[11px] text-slate-500" title={`Last seen: ${p.lastSeenAt}`}>
                       {p.role === "VIEWER"
                         ? p.isOnline
                           ? "Watching live"
                           : "Viewer offline"
                         : p.isOnline
                           ? "No GPS fix yet"
-                          : "Offline"}
+                          : `Offline · Last seen ${new Date(p.lastSeenAt).toLocaleTimeString([], {
+                              hour: "2-digit",
+                              minute: "2-digit",
+                              second: "2-digit",
+                            })}`}
                     </div>
                   )}
                 </button>

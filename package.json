@@ -5,7 +5,12 @@
   "type": "module",
   "packageManager": "pnpm@10.34.10",
   "pnpm": {
-    "onlyBuiltDependencies": ["@prisma/engines", "prisma", "esbuild", "sharp"]
+    "onlyBuiltDependencies": [
+      "@prisma/engines",
+      "prisma",
+      "esbuild",
+      "sharp"
+    ]
   },
   "description": "RastaLive — Ephemeral multi-user live convoy, co-pilot guiding, and trip-safety platform",
   "license": "MIT",
@@ -21,6 +26,7 @@
     "typecheck": "pnpm -r --if-present typecheck",
     "test:unit": "pnpm -r --if-present test:unit",
     "test:integration": "pnpm -r --if-present test:integration",
+    "test:e2e": "playwright test",
     "gate": "node scripts/check_consistency.mjs && pnpm run lint && pnpm run typecheck && pnpm run test:unit",
     "db:create-init": "prisma migrate dev --create-only --name init",
     "db:embed-invariants": "node scripts/embed_invariants.mjs",
@@ -31,9 +37,10 @@
     "db:studio": "prisma studio"
   },
   "devDependencies": {
-    "typescript": "~5.9.0",
-    "prisma": "~7.10.1",
+    "@playwright/test": "^1.66.1",
     "dotenv": "^16.4.0",
-    "socket.io-client": "^4.8.4"
+    "prisma": "~7.10.1",
+    "socket.io-client": "^4.8.4",
+    "typescript": "~5.9.0"
   }
 }
