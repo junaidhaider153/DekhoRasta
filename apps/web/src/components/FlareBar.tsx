@@ -13,11 +13,12 @@ import {
   type PendingFlareAttempt,
 } from "@/lib/flareHelpers";
 
-export interface FlareBarProps {
+export interface FlareSheetProps {
+  open: boolean;
+  onClose: () => void;
   socket: FlareAckSocketLike | null;
   coords: { lat: number; lng: number } | null;
   onUserGesture?: () => void;
-  onRequestShareLocation?: () => void;
 }
 
 type SendUiState =
@@ -26,20 +27,25 @@ type SendUiState =
   | { phase: "SENT"; flareType: FlareType }
   | { phase: "FAILED"; attempt: PendingFlareAttempt; error: string };
 
-export function FlareBar({
+const STANDARD_FLARES = FLARE_LIST.filter((m) => !m.requiresHold);
+const EMERGENCY_FLARE = FLARE_LIST.find((m) => m.requiresHold);
+
+export function FlareSheet({
+  open,
+  onClose,
   socket,
   coords,
   onUserGesture,
-  onRequestShareLocation,
-}: FlareBarProps) {
+}: FlareSheetProps) {
   const [sendState, setSendState] = useState<SendUiState>({ phase: "IDLE" });
   const [holdingEmergency, setHoldingEmergency] = useState(false);
-  const [gpsPromptHighlighted, setGpsPromptHighlighted] = useState(false);
 
   const coordsRef = useRef(coords);
   coordsRef.current = coords;
   const socketRef = useRef(socket);
   socketRef.current = socket;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   const sentClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -56,7 +62,8 @@ export function FlareBar({
       setSendState({ phase: "SENT", flareType: attempt.flareType });
       sentClearTimerRef.current = setTimeout(() => {
         setSendState({ phase: "IDLE" });
-      }, 2_500);
+        onCloseRef.current();
+      }, 650);
     } else {
       // Preserve exact same idempotencyKey in FAILED state for deduplicated Retry.
       setSendState({ phase: "FAILED", attempt, error: result.error });
@@ -79,14 +86,7 @@ export function FlareBar({
   );
 
   const holdControllerRef = useRef<ReturnType<typeof createHoldController> | null>(null);
-  if (!holdControllerRef.current) {
-    holdControllerRef.current = createHoldController(() => {
-      setHoldingEmergency(false);
-      triggerFlare("EMERGENCY");
-    }, EMERGENCY_HOLD_DURATION_MS);
-  }
 
-  // Keep hold callback fresh on unmount/re-render cleanup.
   useEffect(() => {
     holdControllerRef.current = createHoldController(() => {
       setHoldingEmergency(false);
@@ -101,11 +101,7 @@ export function FlareBar({
   }, [triggerFlare]);
 
   const handleEmergencyHoldStart = useCallback(() => {
-    if (sendState.phase === "SENDING") return;
-    if (!coordsRef.current) {
-      setGpsPromptHighlighted(true);
-      return;
-    }
+    if (!coordsRef.current || sendState.phase === "SENDING") return;
     onUserGesture?.();
     setHoldingEmergency(true);
     holdControllerRef.current?.start();
@@ -116,135 +112,115 @@ export function FlareBar({
     holdControllerRef.current?.cancel();
   }, []);
 
-  const disabledNoGps = !coords;
+  if (!open) return null;
+
   const isSending = sendState.phase === "SENDING";
 
-  useEffect(() => {
-    if (coords) {
-      setGpsPromptHighlighted(false);
-    }
-  }, [coords]);
-
   return (
-    <div className="space-y-2">
-      {/* Status / Retry feedback bar */}
-      {sendState.phase === "SENDING" ? (
-        <div className="flex items-center justify-between rounded-lg border border-sky-700/60 bg-sky-950/60 px-3 py-1.5 text-xs text-sky-200">
-          <span>
-            Sending <strong>{getFlareMeta(sendState.attempt.flareType).label}</strong> flare...
-          </span>
-        </div>
-      ) : sendState.phase === "SENT" ? (
-        <div className="rounded-lg border border-emerald-700/60 bg-emerald-950/60 px-3 py-1.5 text-xs text-emerald-200">
-          {getFlareMeta(sendState.flareType).icon} <strong>{getFlareMeta(sendState.flareType).label}</strong>{" "}
-          sent to convoy.
-        </div>
-      ) : sendState.phase === "FAILED" ? (
-        <div
-          role="alert"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-700/70 bg-red-950/80 px-3 py-2 text-xs text-red-100"
-        >
-          <span>
-            <strong>Failed</strong> ({getFlareMeta(sendState.attempt.flareType).label}):{" "}
-            {sendState.error}
-          </span>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => void dispatchAttempt(sendState.attempt)}
-              className="rounded-md bg-red-600 px-3 py-1 font-semibold text-white hover:bg-red-500"
-            >
-              Retry
-            </button>
-            <button
-              type="button"
-              onClick={() => setSendState({ phase: "IDLE" })}
-              className="rounded-md border border-red-400/40 px-2 py-1 text-red-200 hover:bg-red-900/60"
-            >
-              Dismiss
-            </button>
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Send road alert"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/70 p-3 backdrop-blur-xs sm:items-center"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !isSending) {
+          onClose();
+        }
+      }}
+    >
+      <div className="w-full max-w-md rounded-2xl border border-slate-700 bg-slate-900 p-4 shadow-2xl">
+        <div className="mb-3 flex items-center justify-between">
+          <div>
+            <h2 className="text-base font-bold text-slate-50">Send Road Alert</h2>
+            <p className="text-xs text-slate-400">Drops a 15-minute pin at your current spot</p>
           </div>
+          <button
+            type="button"
+            disabled={isSending}
+            onClick={onClose}
+            className="min-h-[40px] rounded-xl border border-slate-700 px-3 text-xs font-medium text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+          >
+            Close
+          </button>
         </div>
-      ) : null}
 
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-        {FLARE_LIST.map((meta) => {
-          if (meta.requiresHold) {
-            return (
+        {/* Status / Idempotent Retry feedback */}
+        {sendState.phase === "SENDING" ? (
+          <div className="mb-3 rounded-xl border border-sky-700/60 bg-sky-950/60 px-3 py-2 text-xs text-sky-200">
+            Sending <strong>{getFlareMeta(sendState.attempt.flareType).label}</strong>...
+          </div>
+        ) : sendState.phase === "SENT" ? (
+          <div className="mb-3 rounded-xl border border-emerald-700/60 bg-emerald-950/60 px-3 py-2 text-xs text-emerald-200">
+            {getFlareMeta(sendState.flareType).icon}{" "}
+            <strong>{getFlareMeta(sendState.flareType).label}</strong> sent!
+          </div>
+        ) : sendState.phase === "FAILED" ? (
+          <div
+            role="alert"
+            className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-700/70 bg-red-950/80 px-3 py-2 text-xs text-red-100"
+          >
+            <span>
+              <strong>Failed</strong> ({getFlareMeta(sendState.attempt.flareType).label}):{" "}
+              {sendState.error}
+            </span>
+            <div className="flex items-center gap-2">
               <button
-                key={meta.type}
                 type="button"
-                aria-disabled={disabledNoGps || isSending}
-                disabled={isSending}
-                onPointerDown={handleEmergencyHoldStart}
-                onPointerUp={handleEmergencyHoldCancel}
-                onPointerLeave={handleEmergencyHoldCancel}
-                onPointerCancel={handleEmergencyHoldCancel}
-                title={
-                  disabledNoGps
-                    ? "Share your location first to send a Road Flare"
-                    : "Press and hold 1.2s to send an Emergency Road Flare"
-                }
-                className={`relative min-h-[44px] shrink-0 select-none overflow-hidden rounded-xl border px-3 text-xs font-bold transition ${
-                  disabledNoGps
-                    ? "cursor-not-allowed border-red-900/50 bg-red-950/40 text-red-200/55"
-                    : holdingEmergency
-                      ? "border-red-400 bg-red-600 text-white"
-                      : "border-red-500/60 bg-red-950/80 text-red-100 hover:bg-red-900/80"
-                } disabled:cursor-not-allowed disabled:opacity-45`}
+                onClick={() => void dispatchAttempt(sendState.attempt)}
+                className="min-h-[34px] rounded-lg bg-red-600 px-3 font-semibold text-white hover:bg-red-500"
               >
-                <span className="relative z-10">
-                  {meta.icon} {holdingEmergency ? "Keep holding..." : meta.shortLabel}
-                </span>
+                Retry
               </button>
-            );
-          }
+              <button
+                type="button"
+                onClick={() => setSendState({ phase: "IDLE" })}
+                className="min-h-[34px] rounded-lg border border-red-400/40 px-2.5 text-red-200 hover:bg-red-900/60"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        ) : null}
 
-          return (
+        {/* Large icon tile grid */}
+        <div className="grid grid-cols-3 gap-2">
+          {STANDARD_FLARES.map((meta) => (
             <button
               key={meta.type}
               type="button"
-              aria-disabled={disabledNoGps || isSending}
-              disabled={isSending}
-              onClick={() => {
-                if (disabledNoGps) {
-                  setGpsPromptHighlighted(true);
-                  return;
-                }
-                triggerFlare(meta.type);
-              }}
-              className={`min-h-[44px] shrink-0 rounded-xl border px-3 text-xs font-semibold transition ${
-                disabledNoGps
-                  ? "cursor-not-allowed border-slate-800 bg-slate-950/50 text-slate-500"
-                  : "border-slate-700 bg-slate-950 text-slate-100 hover:border-emerald-500/60 hover:bg-slate-800"
-              } disabled:cursor-not-allowed disabled:opacity-45`}
+              disabled={!coords || isSending}
+              onClick={() => triggerFlare(meta.type)}
+              className="flex min-h-[72px] flex-col items-center justify-center gap-1 rounded-xl border border-slate-700 bg-slate-950/90 px-2 py-2.5 text-slate-100 transition hover:border-emerald-500/70 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-45"
             >
-              {meta.icon} {meta.shortLabel}
+              <span className="text-xl" aria-hidden="true">
+                {meta.icon}
+              </span>
+              <span className="text-xs font-semibold">{meta.shortLabel}</span>
             </button>
-          );
-        })}
-      </div>
-
-      {disabledNoGps ? (
-        <div
-          className={`flex flex-wrap items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[11px] transition ${
-            gpsPromptHighlighted
-              ? "border border-amber-500/60 bg-amber-950/60 text-amber-100"
-              : "text-slate-400"
-          }`}
-        >
-          <span>Road Flares attach your map pin — tap Share My Location first to send a flare.</span>
-          {onRequestShareLocation ? (
-            <button
-              type="button"
-              onClick={onRequestShareLocation}
-              className="shrink-0 rounded-md border border-emerald-500/50 bg-emerald-950/70 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-900/70"
-            >
-              Enable GPS
-            </button>
-          ) : null}
+          ))}
         </div>
-      ) : null}
+
+        {/* Press-and-hold Emergency button */}
+        {EMERGENCY_FLARE ? (
+          <button
+            type="button"
+            disabled={!coords || isSending}
+            onPointerDown={handleEmergencyHoldStart}
+            onPointerUp={handleEmergencyHoldCancel}
+            onPointerLeave={handleEmergencyHoldCancel}
+            onPointerCancel={handleEmergencyHoldCancel}
+            title="Press and hold 1.2s to alert everyone of an emergency"
+            className={`mt-3 min-h-[52px] w-full select-none rounded-xl border px-4 text-sm font-bold transition ${
+              holdingEmergency
+                ? "border-red-400 bg-red-600 text-white"
+                : "border-red-500/70 bg-red-950/85 text-red-100 hover:bg-red-900"
+            } disabled:cursor-not-allowed disabled:opacity-45`}
+          >
+            {EMERGENCY_FLARE.icon}{" "}
+            {holdingEmergency ? "Keep holding to send Emergency..." : "Hold for Emergency Alert"}
+          </button>
+        ) : null}
+      </div>
     </div>
   );
 }

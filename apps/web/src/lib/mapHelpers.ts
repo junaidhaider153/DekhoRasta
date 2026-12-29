@@ -99,25 +99,23 @@ export interface DualAgeBadgeView {
   secondaryLabel: string | null;
 }
 
+function formatPausedDuration(seconds: number): string {
+  const s = Math.max(1, Math.round(seconds));
+  if (s < 60) return `${s}s ago`;
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m}m ago`;
+  return `${Math.round(m / 60)}h ago`;
+}
+
 /**
- * Formats dual-age status (receivedAt connection age vs capturedAt GPS age) cleanly without
- * showing competing green LIVE + red GPS-stale pills side by side.
+ * Formats human-friendly dual-age status (receivedAt vs capturedAt) with calm plain language
+ * (`Live`, `Weak GPS`, `Paused 1m ago`, `Offline`) instead of competing technical badges.
  */
 export function formatDualAgeBadge(ages: DualAgeStatus): DualAgeBadgeView {
-  const connSec = Math.round(ages.connectionAgeSec);
-  const posSec = Math.round(ages.positionAgeSec);
-
   if (ages.positionStale) {
-    if (ages.freshness === "LIVE") {
-      return {
-        tone: "warn",
-        primaryLabel: `Connected (${connSec}s) · GPS paused ${posSec}s`,
-        secondaryLabel: null,
-      };
-    }
     return {
-      tone: "stale",
-      primaryLabel: `${ages.freshness === "WEAK_SIGNAL" ? "Weak signal" : "Stale"} (${connSec}s) · GPS paused ${posSec}s`,
+      tone: ages.freshness === "LIVE" ? "warn" : "stale",
+      primaryLabel: `Paused ${formatPausedDuration(ages.positionAgeSec)}`,
       secondaryLabel: null,
     };
   }
@@ -125,23 +123,23 @@ export function formatDualAgeBadge(ages: DualAgeStatus): DualAgeBadgeView {
   if (ages.freshness === "LIVE") {
     return {
       tone: "live",
-      primaryLabel: `LIVE (${connSec}s)`,
-      secondaryLabel: `Fix ${posSec}s ago`,
+      primaryLabel: "Live",
+      secondaryLabel: null,
     };
   }
 
   if (ages.freshness === "WEAK_SIGNAL") {
     return {
       tone: "warn",
-      primaryLabel: `WEAK_SIGNAL (${connSec}s)`,
-      secondaryLabel: `Fix ${posSec}s ago`,
+      primaryLabel: "Weak GPS",
+      secondaryLabel: null,
     };
   }
 
   return {
     tone: "stale",
-    primaryLabel: `STALE (${connSec}s)`,
-    secondaryLabel: `Fix ${posSec}s ago`,
+    primaryLabel: "Offline",
+    secondaryLabel: null,
   };
 }
 

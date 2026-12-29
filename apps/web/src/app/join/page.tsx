@@ -337,22 +337,27 @@ export default function JoinPage() {
           <span className="text-xs font-semibold uppercase tracking-wider text-emerald-400">
             DekhoRasta Invite
           </span>
-          <span className="rounded-full bg-emerald-950 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-300 ring-1 ring-emerald-500/40">
-            {preview.mode}
+          <span
+            className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ring-1 ${
+              preview.mode === "GUIDE_ME"
+                ? "bg-indigo-950 text-indigo-300 ring-indigo-500/40"
+                : "bg-emerald-950 text-emerald-300 ring-emerald-500/40"
+            }`}
+          >
+            {preview.mode === "GUIDE_ME" ? "Guide Me" : "Convoy"}
           </span>
         </div>
 
         <h1 className="mt-2 text-2xl font-bold tracking-tight text-slate-50">{preview.title}</h1>
         <p className="mt-1 text-xs text-slate-400">
-          Temporary room · Auto-expires around <strong className="text-slate-200">{expiresFormatted}</strong>
+          Temporary trip · Ends automatically around{" "}
+          <strong className="text-slate-200">{expiresFormatted}</strong>
         </p>
 
         {/* Duplicate-join guard: offer direct return instead of creating a second participant row */}
         {existingRoomSession ? (
           <div className="mt-4 rounded-xl border border-emerald-500/60 bg-emerald-950/45 p-3.5 text-xs text-emerald-100">
-            <div className="font-semibold text-emerald-200">
-              You&apos;re already in this trip ({existingRoomSession.role})
-            </div>
+            <div className="font-semibold text-emerald-200">You&apos;re already in this trip</div>
             <p className="mt-1 text-emerald-100/90">
               Return to your existing map session instead of joining a second time.
             </p>

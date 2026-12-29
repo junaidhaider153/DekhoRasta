@@ -2,7 +2,6 @@ import type { GuideWaypointDto } from "@rastalive/contracts";
 import { describe, expect, it, vi } from "vitest";
 import {
   MAX_GUIDE_PIN_LABEL_LENGTH,
-  buildGuidePinMapsUrl,
   canRoleManageGuidePins,
   createPendingGuidePinAttempt,
   filterActiveGuidePins,
@@ -38,7 +37,7 @@ describe("GUIDE_ME role gating & label validation (T1.11)", () => {
   });
 });
 
-describe("filterActiveGuidePins, countdown formatting, and Google Maps deep-link", () => {
+describe("filterActiveGuidePins and countdown formatting", () => {
   const baseNow = Date.parse("2026-12-29T12:00:00.000Z");
 
   const makePin = (overrides: Partial<GuideWaypointDto>): GuideWaypointDto => ({
@@ -88,7 +87,7 @@ describe("filterActiveGuidePins, countdown formatting, and Google Maps deep-link
     expect(later.map((p) => p.label)).toEqual(["Second Pin"]);
   });
 
-  it("formats 30-min pin countdowns and Google Maps directions deep link", () => {
+  it("formats 30-min pin countdowns cleanly", () => {
     expect(formatPinRemainingTime(new Date(baseNow + 29 * 60_000).toISOString(), baseNow, 0)).toBe(
       "29m left"
     );
@@ -97,10 +96,6 @@ describe("filterActiveGuidePins, countdown formatting, and Google Maps deep-link
     );
     expect(formatPinRemainingTime(new Date(baseNow - 1_000).toISOString(), baseNow, 0)).toBe(
       "Expired"
-    );
-
-    expect(buildGuidePinMapsUrl({ lat: 31.5204, lng: 74.3587 })).toBe(
-      "https://www.google.com/maps/dir/?api=1&destination=31.520400%2C74.358700"
     );
   });
 });

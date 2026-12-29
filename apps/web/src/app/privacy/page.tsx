@@ -124,11 +124,6 @@ export default function PrivacyPage() {
               receives your IP address and the map tiles your device requests.
             </li>
             <li>
-              <strong className="text-slate-100">Google Maps handoff:</strong> tapping &ldquo;Open
-              in Google Maps&rdquo; opens an external Google Maps link containing that destination
-              coordinate.
-            </li>
-            <li>
               <strong className="text-slate-100">Hosting:</strong> web interface on Vercel,
               realtime API on Render (Singapore), and PostgreSQL/PostGIS database on Supabase
               (Singapore).

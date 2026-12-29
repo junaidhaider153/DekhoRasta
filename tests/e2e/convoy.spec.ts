@@ -57,7 +57,7 @@ test("loads /privacy with DekhoRasta branding and plain-language privacy guarant
   await expect(page.getByText(/Foreground Browser GPS Limitations/i)).toBeVisible();
 });
 
-test("runs full CONVOY create -> #t= join -> mocked GPS sync -> Road Flare -> Kill Room purge flow", async ({
+test("runs full CONVOY create -> #t= join -> mocked GPS sync -> Flare sheet -> Kill Room purge flow", async ({
   browser,
 }) => {
   // Synthetic coordinates (~1.0 km apart) for deterministic Direct distance verification.
@@ -74,13 +74,15 @@ test("runs full CONVOY create -> #t= join -> mocked GPS sync -> Road Flare -> Ki
   const travelerPage = await travelerContext.newPage();
 
   try {
-    // 1. Creator creates a CONVOY room on /
+    // 1. Creator creates a CONVOY room on simplified 2-tab Home (confirm Safe Trip card is removed).
     await creatorPage.goto("/");
     await expect(creatorPage.getByRole("heading", { name: /DekhoRasta/i })).toBeVisible();
+    await expect(creatorPage.getByText(/Safe Trip/i)).toHaveCount(0);
 
     await creatorPage.getByLabel(/Your Name/i).fill("Creator Car");
+    await creatorPage.getByRole("button", { name: /More options/i }).click();
     await creatorPage.getByLabel(/Trip Title/i).fill("E2E Motorway Convoy");
-    await creatorPage.getByRole("button", { name: "Create Convoy Room" }).click();
+    await creatorPage.getByRole("button", { name: "Start Convoy" }).click();
 
     await creatorPage.waitForURL(/\/trip\/[0-9a-f-]+$/);
     const roomIdMatch = creatorPage.url().match(/\/trip\/([0-9a-f-]+)$/);
@@ -88,8 +90,12 @@ test("runs full CONVOY create -> #t= join -> mocked GPS sync -> Road Flare -> Ki
     const roomId = roomIdMatch![1]!;
     createdRoomIds.push(roomId);
 
-    // Open Share / QR modal and extract #t= invite URL & 6-char short code.
-    await creatorPage.getByRole("button", { name: "Share / QR" }).click();
+    // Confirm Flare UI is hidden before GPS sharing starts and 0 watching is not shown.
+    await expect(creatorPage.getByRole("button", { name: /Alert/i })).toHaveCount(0);
+    await expect(creatorPage.getByText(/0 watching/i)).toHaveCount(0);
+
+    // Open Invite modal and extract #t= invite URL & 6-char short code.
+    await creatorPage.getByRole("button", { name: "Invite" }).click();
     const shareDialog = creatorPage.getByRole("dialog", { name: "Share trip invite" });
     await expect(shareDialog).toBeVisible();
 
@@ -124,30 +130,27 @@ test("runs full CONVOY create -> #t= join -> mocked GPS sync -> Road Flare -> Ki
     await creatorPage.getByRole("button", { name: "Share My Location" }).click();
     await travelerPage.getByRole("button", { name: "Share My Location" }).click();
 
-    // Verify honest foreground disclosure on both screens.
+    // Verify slim foreground disclosure pill on both screens.
     await expect(
-      creatorPage.getByText(/Keep this screen open to share your location/i)
+      creatorPage.getByText(/Keep screen open to share location/i)
     ).toBeVisible();
     await expect(
-      travelerPage.getByText(/Keep this screen open to share your location/i)
+      travelerPage.getByText(/Keep screen open to share location/i)
     ).toBeVisible();
 
-    // Verify live participant strip on both clients shows LIVE status and ~1.0 km Direct distance.
-    const creatorTray = creatorPage.getByRole("region", {
-      name: "Convoy controls and participants",
-    });
-    const travelerTray = travelerPage.getByRole("region", {
-      name: "Convoy controls and participants",
-    });
-    await expect(creatorTray.getByText("Traveler Car")).toBeVisible();
-    await expect(travelerTray.getByText("Creator Car")).toBeVisible();
-    await expect(creatorTray.getByText(/LIVE \(\d+s\)/).first()).toBeVisible();
-    await expect(travelerTray.getByText(/LIVE \(\d+s\)/).first()).toBeVisible();
-    await expect(creatorTray.getByText(/1\.0 km direct/)).toBeVisible();
-    await expect(travelerTray.getByText(/1\.0 km direct/)).toBeVisible();
+    // Expand collapsible car strip pill -> verify human copy, Live, 1.0 km direct, and tap-car callout.
+    const carsPill = creatorPage.getByRole("button", { name: /2 cars live/i });
+    await expect(carsPill).toBeVisible();
+    await carsPill.click();
 
-    // Tap Traveler Car card -> verify synced map callout displays "1.0 km direct from you" and dismisses cleanly.
-    await creatorTray.getByRole("button", { name: /Traveler Car/ }).click();
+    const creatorList = creatorPage.getByRole("region", { name: "Trip participants" });
+    await expect(creatorList).toBeVisible();
+    await expect(creatorList.getByText("Traveler Car")).toBeVisible();
+    await expect(creatorList.getByText("Live").first()).toBeVisible();
+    await expect(creatorList.getByText("1.0 km direct")).toBeVisible();
+
+    // Tap Traveler Car row -> selects car and opens map callout ("1.0 km direct from you").
+    await creatorList.getByRole("button", { name: /Traveler Car/ }).click();
     const callout = creatorPage.getByRole("region", { name: "Selected vehicle distance" });
     await expect(callout).toBeVisible();
     await expect(callout).toContainText("1.0 km direct from you");
@@ -166,8 +169,11 @@ test("runs full CONVOY create -> #t= join -> mocked GPS sync -> Road Flare -> Ki
       })
       .toBe(2);
 
-    // 4. Creator sends a Road Flare; Traveler sees active flare banner; Creator resolves it.
-    await creatorTray.getByRole("button", { name: /Chai/i }).click();
+    // 4. Creator opens Flare bottom sheet, sends Chai alert; Traveler sees banner; Creator resolves it.
+    await creatorPage.getByRole("button", { name: /Alert/i }).click();
+    const flareDialog = creatorPage.getByRole("dialog", { name: "Send road alert" });
+    await expect(flareDialog).toBeVisible();
+    await flareDialog.getByRole("button", { name: /Chai/i }).click();
 
     const travelerBanner = travelerPage
       .getByRole("status")
@@ -184,8 +190,9 @@ test("runs full CONVOY create -> #t= join -> mocked GPS sync -> Road Flare -> Ki
     await expect(creatorBanner).toBeHidden();
     await expect(travelerBanner).toBeHidden();
 
-    // 5. Creator runs 2-step Kill Room; both clients clear localStorage and show terminal screen.
-    await creatorPage.getByRole("button", { name: "End / Kill" }).click();
+    // 5. Creator opens ••• menu -> End / Kill Room -> 2-step Kill Room confirm.
+    await creatorPage.getByRole("button", { name: "Trip options" }).click();
+    await creatorPage.getByRole("menuitem", { name: "End / Kill Room" }).click();
     const endDialog = creatorPage.getByRole("dialog", { name: "End or Kill Trip Room" });
     await expect(endDialog).toBeVisible();
     await endDialog.getByRole("button", { name: "Kill Room..." }).click();
@@ -221,7 +228,7 @@ test("runs full CONVOY create -> #t= join -> mocked GPS sync -> Road Flare -> Ki
   }
 });
 
-test("runs full GUIDE_ME create -> GUIDE_JOIN #t= invite -> drop pin -> Google Maps warning -> clear/kill purge flow", async ({
+test("runs full GUIDE_ME create -> GUIDE_JOIN #t= invite -> drop pin -> clear/kill purge flow (no Google Maps handoff)", async ({
   browser,
 }) => {
   const creatorContext = await browser.newContext({
@@ -234,12 +241,13 @@ test("runs full GUIDE_ME create -> GUIDE_JOIN #t= invite -> drop pin -> Google M
   const guidePage = await guideContext.newPage();
 
   try {
-    // 1. Creator selects Guide Me on / and creates a GUIDE_ME room.
+    // 1. Creator opens More options on /, selects Guide Me, and starts a GUIDE_ME room.
     await creatorPage.goto("/");
-    await creatorPage.getByRole("radio", { name: /Guide Me/i }).click();
     await creatorPage.getByLabel(/Your Name/i).fill("Driver Lead");
+    await creatorPage.getByRole("button", { name: /More options/i }).click();
+    await creatorPage.getByRole("radio", { name: /Guide Me/i }).click();
     await creatorPage.getByLabel(/Trip Title/i).fill("E2E Guide Me Route");
-    await creatorPage.getByRole("button", { name: "Create Guide Me Room" }).click();
+    await creatorPage.getByRole("button", { name: "Start Guide Me" }).click();
 
     await creatorPage.waitForURL(/\/trip\/[0-9a-f-]+$/);
     const roomIdMatch = creatorPage.url().match(/\/trip\/([0-9a-f-]+)$/);
@@ -247,8 +255,8 @@ test("runs full GUIDE_ME create -> GUIDE_JOIN #t= invite -> drop pin -> Google M
     const roomId = roomIdMatch![1]!;
     createdRoomIds.push(roomId);
 
-    // 2. Creator generates a Co-Pilot Guide Invite (#t= link) in Share / QR modal.
-    await creatorPage.getByRole("button", { name: "Share / QR" }).click();
+    // 2. Creator generates a Co-Pilot Guide Invite (#t= link) in Invite modal.
+    await creatorPage.getByRole("button", { name: "Invite" }).click();
     const shareDialog = creatorPage.getByRole("dialog", { name: "Share trip invite" });
     await expect(shareDialog).toBeVisible();
     await shareDialog.getByRole("button", { name: "Generate Co-Pilot Guide Link" }).click();
@@ -259,12 +267,12 @@ test("runs full GUIDE_ME create -> GUIDE_JOIN #t= invite -> drop pin -> Google M
     expect(guideInviteUrl).toContain("/join#t=");
     await shareDialog.getByRole("button", { name: "Close" }).click();
 
-    // 3. Guide opens /join#t=<token>, verifies #t= stripped & GUIDE_ME badge, joins as GUIDE.
+    // 3. Guide opens /join#t=<token>, verifies #t= stripped & Guide Me badge, joins as GUIDE.
     const guidePath =
       new URL(guideInviteUrl!).pathname + new URL(guideInviteUrl!).hash;
     await guidePage.goto(guidePath);
     await expect(guidePage.getByRole("heading", { name: "E2E Guide Me Route" })).toBeVisible();
-    await expect(guidePage.getByText("GUIDE_ME")).toBeVisible();
+    await expect(guidePage.getByText("Guide Me", { exact: true })).toBeVisible();
     expect(guidePage.url()).not.toContain("#t=");
 
     await guidePage.getByLabel(/Your Display Name/i).fill("Remote Co-Pilot");
@@ -272,51 +280,40 @@ test("runs full GUIDE_ME create -> GUIDE_JOIN #t= invite -> drop pin -> Google M
     await guidePage.getByRole("button", { name: "Join Trip Room" }).click();
     await guidePage.waitForURL(new RegExp(`/trip/${roomId}$`));
 
-    // Verify GUIDE sees co-pilot non-sharing notice and Guide Pins drawer (0 / 3).
     await expect(guidePage.getByText(/Co-pilot Guide mode/i)).toBeVisible();
-    const guideDrawer = guidePage.getByRole("region", { name: "Guide Me pins" });
-    await expect(guideDrawer).toContainText("0 / 3");
 
-    // 4. Guide drops a Guide Pin by tapping the map + selecting label.
-    await guideDrawer.getByRole("button", { name: /\+ Drop Turn Pin/i }).click();
+    // 4. Guide taps floating "+ Drop Pin", taps map canvas, enters label, and drops pin.
+    await guidePage.getByRole("button", { name: /\+ Drop Pin/i }).click();
     const guideMap = guidePage.getByLabel("Live convoy map");
     await expect(guideMap).toBeVisible();
-    // Wait briefly for MapLibre canvas to attach click handlers then tap map center.
     await guidePage.waitForTimeout(600);
     await guideMap.click({ position: { x: 240, y: 180 } });
 
+    const guideDrawer = guidePage.getByRole("region", { name: "Guide Me pins" });
     await guideDrawer.getByLabel("Guide pin label").fill("Turn left at gate");
     await guideDrawer.getByRole("button", { name: "Drop Pin" }).click();
 
-    // Verify both Guide and Creator see pin #1 ("Turn left at gate") and 1 / 3 counter.
-    await expect(guideDrawer).toContainText("1 / 3");
-    await expect(guideDrawer).toContainText("Turn left at gate");
+    // Verify floating Pins (1/3) pill appears on both Guide and Creator screens (and zero Google Maps buttons).
+    const creatorPinsPill = creatorPage.getByRole("button", { name: /Pins \(1\/3\)/i });
+    await expect(creatorPinsPill).toBeVisible();
+    await creatorPinsPill.click();
 
     const creatorDrawer = creatorPage.getByRole("region", { name: "Guide Me pins" });
-    await expect(creatorDrawer).toContainText("1 / 3");
     await expect(creatorDrawer).toContainText("Turn left at gate");
+    await expect(creatorPage.getByRole("button", { name: /Open in Google Maps/i })).toHaveCount(0);
 
-    // 5. Creator starts sharing mocked GPS and taps "Open in Google Maps" -> pause warning confirm triggers.
-    await creatorPage.getByRole("button", { name: "Share My Location" }).click();
-    await expect(
-      creatorPage.getByText(/Keep this screen open to share your location/i)
-    ).toBeVisible();
-
-    let pauseConfirmMessage = "";
-    creatorPage.once("dialog", async (dialog) => {
-      pauseConfirmMessage = dialog.message();
-      await dialog.dismiss();
-    });
-    await creatorDrawer.getByRole("button", { name: "Open in Google Maps" }).click();
-    expect(pauseConfirmMessage).toMatch(/location pauses while you are in another app/i);
-
-    // 6. Guide clears the pin -> clears on both clients (0 / 3).
+    // 5. Guide opens Pins (1/3) and clears the pin -> pill disappears on both screens.
+    const guidePinsPill = guidePage.getByRole("button", { name: /Pins \(1\/3\)/i });
+    await expect(guidePinsPill).toBeVisible();
+    await guidePinsPill.click();
     await guideDrawer.getByRole("button", { name: "Clear" }).click();
-    await expect(guideDrawer).toContainText("0 / 3");
-    await expect(creatorDrawer).toContainText("0 / 3");
 
-    // 7. Creator runs 2-step Kill Room -> both see terminal screen and 0 rows remain in guide_waypoints & live_locations.
-    await creatorPage.getByRole("button", { name: "End / Kill" }).click();
+    await expect(guidePinsPill).toBeHidden();
+    await expect(creatorPinsPill).toBeHidden();
+
+    // 6. Creator opens ••• menu -> End / Kill Room -> 2-step Kill -> 0 rows left in Supabase.
+    await creatorPage.getByRole("button", { name: "Trip options" }).click();
+    await creatorPage.getByRole("menuitem", { name: "End / Kill Room" }).click();
     const endDialog = creatorPage.getByRole("dialog", { name: "End or Kill Trip Room" });
     await endDialog.getByRole("button", { name: "Kill Room..." }).click();
     await endDialog.getByRole("button", { name: "Confirm Kill Room Now" }).click();

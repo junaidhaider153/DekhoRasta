@@ -1,6 +1,5 @@
 import {
   ClientToServerEvents,
-  googleMapsDeepLink,
   type GuideWaypointDto,
   type ParticipantRole,
   type TripMode,
@@ -156,8 +155,4 @@ export function sendDurableGuidePin(
       resolve({ ok: false, error: "Could not send Guide pin." });
     }
   });
-}
-
-export function buildGuidePinMapsUrl(pin: { lat: number; lng: number }): string {
-  return googleMapsDeepLink(pin.lat, pin.lng);
 }

@@ -117,40 +117,59 @@ describe("formatDirectDistance", () => {
   });
 });
 
-describe("formatDualAgeBadge (clear non-competing dual-age copy)", () => {
-  it("renders fresh LIVE badge with Fix age and unified Connected · GPS paused badge when GPS is stale", () => {
-    const fresh = formatDualAgeBadge({
-      connectionAgeSec: 4.2,
-      positionAgeSec: 4.2,
-      freshness: "LIVE",
-      positionStale: false,
-    });
-    expect(fresh).toEqual({
+describe("formatDualAgeBadge (calm plain-language dual-age copy)", () => {
+  it("renders Live, Weak GPS, Paused Xm ago, and Offline without technical jargon", () => {
+    expect(
+      formatDualAgeBadge({
+        connectionAgeSec: 4.2,
+        positionAgeSec: 4.2,
+        freshness: "LIVE",
+        positionStale: false,
+      })
+    ).toEqual({
       tone: "live",
-      primaryLabel: "LIVE (4s)",
-      secondaryLabel: "Fix 4s ago",
-    });
-
-    const paused = formatDualAgeBadge({
-      connectionAgeSec: 9,
-      positionAgeSec: 74,
-      freshness: "LIVE",
-      positionStale: true,
-    });
-    expect(paused).toEqual({
-      tone: "warn",
-      primaryLabel: "Connected (9s) · GPS paused 74s",
+      primaryLabel: "Live",
       secondaryLabel: null,
     });
 
-    const stale = formatDualAgeBadge({
-      connectionAgeSec: 80,
-      positionAgeSec: 95,
-      freshness: "STALE",
-      positionStale: true,
+    expect(
+      formatDualAgeBadge({
+        connectionAgeSec: 25,
+        positionAgeSec: 25,
+        freshness: "WEAK_SIGNAL",
+        positionStale: false,
+      })
+    ).toEqual({
+      tone: "warn",
+      primaryLabel: "Weak GPS",
+      secondaryLabel: null,
     });
-    expect(stale.tone).toBe("stale");
-    expect(stale.primaryLabel).toBe("Stale (80s) · GPS paused 95s");
+
+    expect(
+      formatDualAgeBadge({
+        connectionAgeSec: 9,
+        positionAgeSec: 74,
+        freshness: "LIVE",
+        positionStale: true,
+      })
+    ).toEqual({
+      tone: "warn",
+      primaryLabel: "Paused 1m ago",
+      secondaryLabel: null,
+    });
+
+    expect(
+      formatDualAgeBadge({
+        connectionAgeSec: 80,
+        positionAgeSec: 40,
+        freshness: "STALE",
+        positionStale: false,
+      })
+    ).toEqual({
+      tone: "stale",
+      primaryLabel: "Offline",
+      secondaryLabel: null,
+    });
   });
 });
 
