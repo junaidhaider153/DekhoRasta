@@ -10,7 +10,11 @@
       "prisma",
       "esbuild",
       "sharp"
-    ]
+    ],
+    "overrides": {
+      "effect": "^3.22.1",
+      "mysql2": "^3.25.0"
+    }
   },
   "description": "RastaLive — Ephemeral multi-user live convoy, co-pilot guiding, and trip-safety platform",
   "license": "MIT",
