@@ -9,6 +9,7 @@ export interface RateLimitOverrideOptions {
   /** Set false to bypass HTTP rate limiting (for specific tests only). Defaults to true. */
   enabled?: boolean;
   createTripPerMinute?: number;
+  createTripPerHour?: number;
   previewOrJoinPerMinute?: number;
   shortCodeLookupPerMinute?: number;
   shortCodeGlobalFailuresPerMinute?: number;
@@ -17,6 +18,7 @@ export interface RateLimitOverrideOptions {
 
 export interface TripRateLimiters {
   createTrip: RequestHandler;
+  createTripHourly: RequestHandler;
   previewOrJoin: RequestHandler;
   shortCodeGuard: RequestHandler[];
   roomAction: RequestHandler;
@@ -54,6 +56,7 @@ export function createTripRateLimiters(
   if (overrides.enabled === false) {
     return {
       createTrip: passThrough,
+      createTripHourly: passThrough,
       previewOrJoin: passThrough,
       shortCodeGuard: [passThrough],
       roomAction: passThrough,
@@ -81,6 +84,19 @@ export function createTripRateLimiters(
         req,
         res,
         "Too many trips created from this network. Please wait a minute and try again."
+      ),
+  });
+
+  const createTripHourly = rateLimit({
+    windowMs: 60 * WINDOW_MS,
+    limit: overrides.createTripPerHour ?? policyLimits.create_trip_per_ip_per_hour,
+    standardHeaders: true,
+    legacyHeaders: false,
+    handler: (req, res) =>
+      sendRateLimitedResponse(
+        req,
+        res,
+        "Too many trips created from this network. Please try again later."
       ),
   });
 
@@ -156,6 +172,7 @@ export function createTripRateLimiters(
 
   return {
     createTrip,
+    createTripHourly,
     previewOrJoin,
     shortCodeGuard: [shortCodeGlobalBreaker, shortCodePerIp],
     roomAction,

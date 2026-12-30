@@ -72,7 +72,7 @@ export function createTripRoomRouter(deps: TripRoomRouterDeps): Router {
     getPrisma: deps.getPrisma,
   });
 
-  router.post("/trips", limiters.createTrip, async (req, res) => {
+  router.post("/trips", limiters.createTrip, limiters.createTripHourly, async (req, res) => {
     const created = await service.createTrip(req.body);
     res.status(201).json(created);
   });

@@ -11,7 +11,7 @@ import {
   attachRealtimeGateway,
   type RealtimeGatewayHandle,
 } from "./modules/realtime/realtimeGateway";
-import { startRoomSweeper } from "./modules/trip-room/roomSweeper";
+import { resetPresence, startRoomSweeper } from "./modules/trip-room/roomSweeper";
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.resolve(currentDir, "../../../.env") });
@@ -40,9 +40,13 @@ const guardianMonitor = startGuardianMonitor({
   service: realtime.guardianAnomalyService,
 });
 
-server.listen(port, "0.0.0.0", () => {
-  logger.info({ event: "server_started", port }, "DekhoRasta API listening");
-});
+void resetPresence(getPrismaClient())
+  .catch(() => logger.warn({ event: "presence_reset_failed" }, "Could not reset presence flags"))
+  .finally(() => {
+    server.listen(port, "0.0.0.0", () => {
+      logger.info({ event: "server_started", port }, "DekhoRasta API listening");
+    });
+  });
 
 let shuttingDown = false;
 function shutdown(signal: string): void {

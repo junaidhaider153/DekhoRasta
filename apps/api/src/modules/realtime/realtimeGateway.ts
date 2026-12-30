@@ -45,6 +45,7 @@ import type {
 import { TripRoomService } from "../trip-room/tripRoomService";
 
 const MAX_HTTP_BUFFER_SIZE_BYTES = 10_000;
+const CONTROL_EVENTS_PER_10S = 10;
 const ACTIVE_ROOM_STATUSES = new Set<string>(["CREATED", "ACTIVE", "ALERTED"]);
 
 export interface RealtimeSocketData {
@@ -396,6 +397,22 @@ export function attachRealtimeGateway(
 
   io.on("connection", (socket) => {
     const { participantId, roomId, role, displayName, vehicleType } = socket.data;
+
+    // Shared budget for events that cost database work and have no limiter of their own.
+    let controlEventTimes: number[] = [];
+    const allowControlEvent = (): boolean => {
+      const now = Date.now();
+      controlEventTimes = controlEventTimes.filter((ts) => now - ts < 10_000);
+      if (controlEventTimes.length >= CONTROL_EVENTS_PER_10S) {
+        socket.emit(ServerToClientEvents.ERROR, {
+          code: "RATE_LIMITED",
+          message: "Too many requests. Please wait a few seconds.",
+        });
+        return false;
+      }
+      controlEventTimes.push(now);
+      return true;
+    };
     const roomCh = roomChannel(roomId);
     const participantCh = participantChannel(participantId);
 
@@ -457,6 +474,7 @@ export function attachRealtimeGateway(
     })();
 
     socket.on(ClientToServerEvents.TRIP_JOIN, () => {
+      if (!allowControlEvent()) return;
       void emitTripState(socket).catch(() => {
         socket.emit(ServerToClientEvents.ERROR, {
           code: "INTERNAL_ERROR",
@@ -466,6 +484,7 @@ export function attachRealtimeGateway(
     });
 
     socket.on(ClientToServerEvents.TRIP_RESYNC, (rawPayload?: unknown) => {
+      if (!allowControlEvent()) return;
       const parsed = TripResyncPayloadSchema.safeParse(rawPayload ?? {});
       if (!parsed.success) {
         socket.emit(ServerToClientEvents.ERROR, {
@@ -571,6 +590,7 @@ export function attachRealtimeGateway(
     );
 
     socket.on(ClientToServerEvents.ROADFLARE_RESOLVE, (rawPayload: unknown) => {
+      if (!allowControlEvent()) return;
       void (async () => {
         try {
           const result = await flareService.resolveFlare(
@@ -656,6 +676,7 @@ export function attachRealtimeGateway(
     );
 
     socket.on(ClientToServerEvents.GUIDEPIN_EXPIRE, (rawPayload: unknown) => {
+      if (!allowControlEvent()) return;
       void (async () => {
         try {
           const result = await guidePinService.expireGuidePin(

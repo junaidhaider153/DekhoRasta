@@ -20,6 +20,7 @@ room:
   flare_default_ttl_minutes: 15
   flare_emergency_ttl_minutes: 60                          # EMERGENCY stays until resolved or 60 min
   guide_pin_ttl_minutes: 30
+  never_connected_release_minutes: 10
   safety_alert_retention_hours: 24
 
 capacity_initial_caps:
@@ -37,6 +38,7 @@ credentials:
 
 rate_limits:
   create_trip_per_ip_per_minute: 10
+  create_trip_per_ip_per_hour: 30
   short_code_lookup_per_ip_per_minute: 20
   join_trip_per_ip_per_minute: 30                          # Also covers /trips/preview
   short_code_failures_global_per_minute: 100               # Brute-force circuit breaker across all IPs

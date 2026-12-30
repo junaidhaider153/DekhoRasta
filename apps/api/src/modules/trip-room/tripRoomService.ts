@@ -294,7 +294,7 @@ export class TripRoomService {
               vehicleType: body.vehicleType,
               vehicleInfo: body.vehicleInfo ?? null,
               status: "JOINED",
-              isOnline: true,
+              isOnline: false, // only a live connection marks a member online
             },
           });
 
@@ -646,7 +646,7 @@ export class TripRoomService {
             vehicleType: body.vehicleType,
             vehicleInfo: body.vehicleInfo ?? null,
             status: "JOINED",
-            isOnline: true,
+            isOnline: false, // only a live connection marks a member online
             inviteId,
           },
         });

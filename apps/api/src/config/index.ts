@@ -96,6 +96,7 @@ export const TripPolicyConfigSchema = z.object({
     flare_default_ttl_minutes: z.number().int().positive(),
     flare_emergency_ttl_minutes: z.number().int().positive(),
     guide_pin_ttl_minutes: z.number().int().positive(),
+    never_connected_release_minutes: z.number().int().positive(),
     safety_alert_retention_hours: z.number().int().positive(),
   }),
   capacity_initial_caps: z.object({
@@ -113,6 +114,7 @@ export const TripPolicyConfigSchema = z.object({
   }),
   rate_limits: z.object({
     create_trip_per_ip_per_minute: z.number().int().positive(),
+    create_trip_per_ip_per_hour: z.number().int().positive(),
     short_code_lookup_per_ip_per_minute: z.number().int().positive(),
     join_trip_per_ip_per_minute: z.number().int().positive(),
     short_code_failures_global_per_minute: z.number().int().positive(),
