@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: rastalive-api
+    name: dekhorasta
     runtime: node
     plan: free
     region: singapore
