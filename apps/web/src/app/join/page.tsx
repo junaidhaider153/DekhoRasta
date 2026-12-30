@@ -31,6 +31,7 @@ import {
   type PendingInvite,
   type RoomSessionRecord,
 } from "@/lib/sessionStorage";
+import { SERVER_WAKEUP_MESSAGE, useServerWakeupNotice } from "@/lib/serverWakeup";
 
 type PreviewData = z.infer<typeof PreviewTripResponseSchema>;
 type VehicleType = z.infer<typeof VehicleTypeSchema>;
@@ -68,6 +69,7 @@ export default function JoinPage() {
   const [consentChecked, setConsentChecked] = useState(false);
   const [joining, setJoining] = useState(false);
   const [joinError, setJoinError] = useState<UiErrorState | null>(null);
+  const showServerWakingUp = useServerWakeupNotice(initializing || joining);
 
   const loadPreview = useCallback(async (invite: PendingInvite) => {
     setPreview(null);
@@ -232,8 +234,17 @@ export default function JoinPage() {
 
   if (initializing) {
     return (
-      <main className="mx-auto flex min-h-dvh max-w-md flex-col items-center justify-center p-6 text-center">
+      <main className="mx-auto flex min-h-dvh max-w-md flex-col items-center justify-center gap-3 p-6 text-center">
         <p className="text-sm text-slate-300">Checking DekhoRasta trip invite...</p>
+        {showServerWakingUp ? (
+          <div
+            role="status"
+            aria-live="polite"
+            className="rounded-xl border border-amber-500/40 bg-amber-950/45 px-4 py-3 text-xs leading-relaxed text-amber-100"
+          >
+            {SERVER_WAKEUP_MESSAGE}
+          </div>
+        ) : null}
       </main>
     );
   }
@@ -484,6 +495,16 @@ export default function JoinPage() {
                   : "I agree to join this temporary room in View Only mode and will not share my location."}
             </span>
           </label>
+
+          {showServerWakingUp ? (
+            <div
+              role="status"
+              aria-live="polite"
+              className="rounded-xl border border-amber-500/40 bg-amber-950/45 p-3 text-xs leading-relaxed text-amber-100"
+            >
+              {SERVER_WAKEUP_MESSAGE}
+            </div>
+          ) : null}
 
           {joinError ? (
             <div

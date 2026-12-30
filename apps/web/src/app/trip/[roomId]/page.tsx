@@ -93,6 +93,7 @@ import {
   type RoomSessionRecord,
 } from "@/lib/sessionStorage";
 import { createTripSocket, isTerminalSocketError } from "@/lib/socketClient";
+import { SERVER_WAKEUP_MESSAGE, useServerWakeupNotice } from "@/lib/serverWakeup";
 
 const DEFAULT_STYLE_URL = "https://tiles.openfreemap.org/styles/liberty";
 
@@ -137,6 +138,7 @@ export default function TripRoomPage() {
   const [infoNotice, setInfoNotice] = useState<string | null>(null);
 
   const [snapshot, setSnapshot] = useState<TripSnapshot | null>(null);
+  const [initialStateLoading, setInitialStateLoading] = useState(false);
   const [participantsById, setParticipantsById] = useState<Record<string, ParticipantDto>>({});
   const [flaresById, setFlaresById] = useState<Record<string, RoadFlareDto>>({});
   const [guidePinsById, setGuidePinsById] = useState<Record<string, GuideWaypointDto>>({});
@@ -462,6 +464,7 @@ export default function TripRoomPage() {
     trackerRef.current = tracker;
 
     // Fetch authoritative REST state immediately so map hydrates even before WS finishes.
+    setInitialStateLoading(true);
     void getTripState(session.roomId, session.sessionToken)
       .then((initialSnap) => {
         if (cancelled) return;
@@ -481,6 +484,9 @@ export default function TripRoomPage() {
             setTransientError(`${ui.title}: ${ui.description}`);
           }
         }
+      })
+      .finally(() => {
+        if (!cancelled) setInitialStateLoading(false);
       });
 
     // Visibility resume resync even for viewers or paused senders.
@@ -1220,6 +1226,10 @@ export default function TripRoomPage() {
     return participants.filter((p) => p.location !== null).length;
   }, [participants]);
 
+  const showServerWakingUp = useServerWakeupNotice(
+    initialStateLoading && !snapshot && !terminalError
+  );
+
   if (!sessionChecked) {
     return (
       <main className="flex min-h-dvh items-center justify-center bg-slate-950 p-6 text-sm text-slate-300">
@@ -1499,6 +1509,17 @@ export default function TripRoomPage() {
             {geoStatus.lastAccuracyM !== null ? (
               <span className="text-slate-400">· ±{Math.round(geoStatus.lastAccuracyM)}m</span>
             ) : null}
+          </div>
+        ) : null}
+
+        {/* Slim waking-up notice when Render Free API is cold-starting (>3s on initial load) */}
+        {showServerWakingUp ? (
+          <div
+            role="status"
+            aria-live="polite"
+            className="pointer-events-auto rounded-xl border border-amber-500/45 bg-slate-950/92 px-3.5 py-2 text-center text-xs leading-relaxed text-amber-100 shadow-lg backdrop-blur-xs"
+          >
+            {SERVER_WAKEUP_MESSAGE}
           </div>
         ) : null}
 

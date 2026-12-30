@@ -86,6 +86,16 @@ export default function PrivacyPage() {
               devices.
             </li>
             <li>
+              <strong className="text-slate-100">Free hosting sleep &amp; expiry timing:</strong>{" "}
+              DekhoRasta&apos;s API currently runs on a free hosting tier (Render Free) that sleeps
+              after roughly 15 minutes without traffic and can take up to a minute to wake. While
+              the server is asleep, automated expiry cleanup pauses, so expired trip deletion can be
+              delayed until the server next wakes up. Triggering{" "}
+              <strong className="text-slate-100">Kill Room</strong> or{" "}
+              <strong className="text-slate-100">Complete Trip</strong> wakes the server and erases
+              active live location data immediately.
+            </li>
+            <li>
               <strong className="text-slate-100">24-hour tombstone cleanup:</strong> a scrubbed
               room status record (with zero coordinates, names, or titles) is retained for 24 hours
               so late invite clicks show an honest &ldquo;Trip ended&rdquo; notice, after which the

@@ -24,6 +24,7 @@ import {
   updateRoomSessionMetadata,
   type RoomSessionRecord,
 } from "@/lib/sessionStorage";
+import { SERVER_WAKEUP_MESSAGE, useServerWakeupNotice } from "@/lib/serverWakeup";
 
 type VehicleType = z.infer<typeof VehicleTypeSchema>;
 
@@ -66,6 +67,7 @@ export default function HomePage() {
   const [destinationCoords, setDestinationCoords] = useState<PickedCoordinates | null>(null);
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
+  const showServerWakingUp = useServerWakeupNotice(creating);
 
   // Active saved trip rooms discovered from localStorage (`rl:room:*`)
   const [activeRooms, setActiveRooms] = useState<RoomSessionRecord[]>([]);
@@ -507,6 +509,16 @@ export default function HomePage() {
                 </div>
               ) : null}
             </div>
+
+            {showServerWakingUp ? (
+              <div
+                role="status"
+                aria-live="polite"
+                className="rounded-xl border border-amber-500/40 bg-amber-950/45 px-3.5 py-2.5 text-xs leading-relaxed text-amber-100"
+              >
+                {SERVER_WAKEUP_MESSAGE}
+              </div>
+            ) : null}
 
             {createError ? (
               <div
