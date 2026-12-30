@@ -103,11 +103,24 @@ export default function PrivacyPage() {
             </li>
             <li>
               <strong className="text-slate-100">Logs &amp; database backups:</strong> DekhoRasta
-              application logs are strictly redacted so raw coordinates, invite tokens, short
-              codes, and session tokens are never written to logs. Managed PostgreSQL backups
-              (Supabase) and platform infrastructure logs (Vercel and Render) follow their standard
-              short-term operational retention windows (typically up to 7 days) before rotating
-              out.
+              application logs are strictly redacted so raw GPS coordinates, invite tokens, short
+              codes, push keys, and session tokens are never written to logs. Verified retention on
+              our current free-tier hosting stack:
+              <ul className="mt-1.5 list-disc space-y-1 pl-5 text-slate-300">
+                <li>
+                  <strong className="text-slate-100">Supabase Free (PostgreSQL/PostGIS):</strong>{" "}
+                  no automatic daily database backups on the current Free plan; platform
+                  database/API logs are retained for <strong className="text-slate-100">1 day (24 hours)</strong>.
+                </li>
+                <li>
+                  <strong className="text-slate-100">Render Free (API):</strong> platform service
+                  logs are retained for <strong className="text-slate-100">7 days</strong>.
+                </li>
+                <li>
+                  <strong className="text-slate-100">Vercel Hobby (Web):</strong> runtime logs are
+                  retained for <strong className="text-slate-100">1 hour</strong>.
+                </li>
+              </ul>
             </li>
           </ul>
         </section>
@@ -184,6 +197,15 @@ export default function PrivacyPage() {
               or have a parent or guardian&apos;s permission to use DekhoRasta.
             </li>
           </ul>
+        </section>
+
+        <section className="space-y-2">
+          <h2 className="text-base font-semibold text-slate-50">8. Privacy Contact</h2>
+          <p>
+            For privacy questions, abuse reports, or data-removal requests, reach our privacy and
+            data-removal contact channel at{" "}
+            <span className="font-mono font-semibold text-emerald-300">dekhorasta@support</span>.
+          </p>
         </section>
       </article>
 

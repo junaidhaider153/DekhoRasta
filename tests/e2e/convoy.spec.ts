@@ -55,6 +55,12 @@ test("loads /privacy with DekhoRasta branding and plain-language privacy guarant
   await expect(page.getByText(/24-hour tombstone cleanup/i)).toBeVisible();
   await expect(page.getByText(/Kill Room/i).first()).toBeVisible();
   await expect(page.getByText(/Foreground Browser GPS Limitations/i)).toBeVisible();
+  await expect(page.getByText(/Free hosting sleep/i)).toBeVisible();
+  await expect(page.getByText(/Supabase Free/i)).toBeVisible();
+  await expect(page.getByText(/Render Free/i).first()).toBeVisible();
+  await expect(page.getByText(/Vercel Hobby/i)).toBeVisible();
+  await expect(page.getByText("dekhorasta@support")).toBeVisible();
+  await expect(page.locator('a[href^="mailto:"]')).toHaveCount(0);
 });
 
 test("runs full CONVOY create -> #t= join -> mocked GPS sync -> Flare sheet -> Kill Room purge flow", async ({
