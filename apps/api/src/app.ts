@@ -17,6 +17,7 @@ import { createTripRoomRouter } from "./modules/trip-room/tripRoomRoutes";
 
 export interface CreateAppOptions {
   corsOrigin: string;
+  trustProxyHops?: number;
   checkReadiness?: () => Promise<DatabaseReadinessResult>;
   config?: AppConfig;
   getPrisma?: () => PrismaClient;
@@ -34,7 +35,8 @@ export function createApp(options: CreateAppOptions): express.Express {
   const normalizedOrigin = normalizeOrigin(options.corsOrigin);
   const readinessProbe = options.checkReadiness ?? checkDatabaseReadiness;
 
-  app.set("trust proxy", 1);
+  const trustProxyHops = options.trustProxyHops ?? options.config?.env.trustProxyHops ?? 1;
+  app.set("trust proxy", trustProxyHops);
   app.disable("x-powered-by");
 
   app.use(

@@ -73,7 +73,7 @@ The repository root includes [`render.yaml`](../render.yaml) configured for the 
 | Health Check Path | `/health/ready` |
 
 - **Scoped monorepo install:** `--filter @rastalive/api... --filter .` skips `apps/web` and `apps/mobile-sender` during Render builds so installation stays fast and within Render Free memory limits.
-- **Port & proxy handling:** `apps/api` listens on `process.env.PORT ?? process.env.API_PORT` (Render injects `PORT`, defaulting to `10000`) and configures `app.set("trust proxy", 1)` so per-IP rate limits (`create_trip_per_ip_per_minute`, `create_trip_per_ip_per_hour`, preview/join limits) isolate real client IPs behind Render's reverse proxy instead of sharing one bucket.
+- **Port & proxy handling:** `apps/api` listens on `process.env.PORT ?? process.env.API_PORT` (Render injects `PORT`, defaulting to `10000`) and configures `app.set("trust proxy", config.env.trustProxyHops)`. On Render, traffic traverses two hops (**Cloudflare edge -> Render load balancer -> Express**), so set `TRUST_PROXY_HOPS=2` (validated `0..5`; never `trust proxy: true`) so per-IP rate limits (`create_trip_per_ip_per_minute`, `create_trip_per_ip_per_hour`, preview/join limits) isolate real client IPs instead of bucketing everyone under Cloudflare's edge IP.
 - **Health endpoints:** `/health/ready` checks live PostgreSQL + PostGIS connectivity (returning `200` when ready or `503` if degraded, without leaking SQL errors or URLs). `/health/live` is a fast process-only liveness check.
 - **Boot presence reset:** On startup before binding the HTTP port, `apps/api` runs `resetPresence()` so stale `is_online` flags from an interrupted container are cleared cleanly until sockets reconnect.
 
@@ -85,6 +85,7 @@ Enter all secrets directly in the Render Dashboard (marked `sync: false` in `ren
 | :--- | :--- | :--- |
 | `NODE_ENV` | Yes | `production` |
 | `NODE_VERSION` | Yes | `24` |
+| `TRUST_PROXY_HOPS` | Yes | `2` (Render's 2-hop Cloudflare edge + LB chain; validated `0..5`, defaults to `1` locally) |
 | `DATABASE_URL` | Yes | Supabase Session pooler URI (port `5432`, no `?schema=public`) |
 | `SESSION_JWT_SECRET` | Yes | 32+ byte random hex secret (`node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"`) |
 | `INVITE_HMAC_SECRET` | Yes | Separate 32+ byte random hex secret (never reuse `SESSION_JWT_SECRET`) |

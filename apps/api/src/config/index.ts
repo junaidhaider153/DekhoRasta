@@ -28,11 +28,24 @@ const HttpUrlSchema = z
   })
   .transform(stripTrailingSlash);
 
+const TrustProxyHopsSchema = z
+  .string()
+  .trim()
+  .regex(/^\d+$/, "TRUST_PROXY_HOPS must be a non-negative integer (0..5); never 'true'")
+  .transform((v) => Number(v))
+  .pipe(z.number().int().min(0).max(5));
+
 export const EnvConfigSchema = z
   .object({
     NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
     PORT: z.coerce.number().int().min(1).max(65535).optional(),
     API_PORT: z.coerce.number().int().min(1).max(65535).default(4000),
+    TRUST_PROXY_HOPS: z
+      .preprocess(
+        (val) => (val === "" || val === undefined ? undefined : val),
+        TrustProxyHopsSchema.optional()
+      )
+      .transform((v) => v ?? 1),
     DATABASE_URL: z.string().trim().min(1, "DATABASE_URL is required"),
     SESSION_JWT_SECRET: SecretStringSchema,
     INVITE_HMAC_SECRET: SecretStringSchema,
@@ -55,6 +68,7 @@ export const EnvConfigSchema = z
   .transform((env) => ({
     nodeEnv: env.NODE_ENV,
     port: env.PORT ?? env.API_PORT,
+    trustProxyHops: env.TRUST_PROXY_HOPS,
     databaseUrl: env.DATABASE_URL,
     sessionJwtSecret: env.SESSION_JWT_SECRET,
     inviteHmacSecret: env.INVITE_HMAC_SECRET,

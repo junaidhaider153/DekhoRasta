@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import { ErrorEnvelopeSchema } from "@rastalive/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApp, normalizeOrigin } from "./app";
-import { loadAppConfig } from "./config";
+import { loadAppConfig, loadEnvConfig } from "./config";
 import type { PrismaClient } from "./generated/prisma/client";
 
 describe("@rastalive/api health and contract scaffold", () => {
@@ -194,6 +194,59 @@ describe("@rastalive/api health and contract scaffold", () => {
     } finally {
       await new Promise<void>((resolve, reject) => {
         limitedServer.close((err) => (err ? reject(err) : resolve()));
+      });
+    }
+  });
+
+  it("resolves the real client IP through a 2-hop proxy chain and blocks X-Forwarded-For spoofing (DR-11)", async () => {
+    const baseEnv = {
+      DATABASE_URL: "postgresql://user:pass@localhost:5432/rastalive",
+      SESSION_JWT_SECRET: "a".repeat(48),
+      INVITE_HMAC_SECRET: "b".repeat(48),
+      CORS_ORIGIN: "https://dekhorasta.vercel.app",
+      PUBLIC_WEB_URL: "https://dekhorasta.vercel.app",
+      NODE_ENV: "test",
+    };
+
+    expect(loadEnvConfig(baseEnv).trustProxyHops).toBe(1);
+    expect(loadEnvConfig({ ...baseEnv, TRUST_PROXY_HOPS: "2" }).trustProxyHops).toBe(2);
+    expect(loadEnvConfig({ ...baseEnv, TRUST_PROXY_HOPS: "0" }).trustProxyHops).toBe(0);
+    expect(() => loadEnvConfig({ ...baseEnv, TRUST_PROXY_HOPS: "true" })).toThrow();
+    expect(() => loadEnvConfig({ ...baseEnv, TRUST_PROXY_HOPS: "-1" })).toThrow();
+    expect(() => loadEnvConfig({ ...baseEnv, TRUST_PROXY_HOPS: "6" })).toThrow();
+
+    const twoHopConfig = loadAppConfig({ ...baseEnv, TRUST_PROXY_HOPS: "2" });
+    const twoHopApp = createApp({
+      corsOrigin: twoHopConfig.env.corsOrigin,
+      config: twoHopConfig,
+    });
+    const twoHopServer = http.createServer(twoHopApp);
+    await new Promise<void>((resolve) => {
+      twoHopServer.listen(0, "127.0.0.1", () => resolve());
+    });
+    const addr = twoHopServer.address() as AddressInfo;
+
+    try {
+      const res = await fetch(`http://127.0.0.1:${addr.port}/health/proxy-check`, {
+        headers: {
+          "X-Forwarded-For": "203.0.113.99, 198.51.100.42, 172.68.10.5",
+          "CF-Connecting-IP": "198.51.100.42",
+        },
+      });
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as {
+        resolvedIp: string | null;
+        forwardedCount: number;
+        hasCfConnectingIp: boolean;
+      };
+      // Hop 0 = socket (Render LB), Hop 1 = 172.68.10.5 (Cloudflare edge), client = 198.51.100.42.
+      // Leftmost spoofed IP (203.0.113.99) and Cloudflare edge IP (172.68.10.5) must NOT be chosen.
+      expect(body.resolvedIp).toBe("198.51.100.42");
+      expect(body.forwardedCount).toBe(2);
+      expect(body.hasCfConnectingIp).toBe(true);
+    } finally {
+      await new Promise<void>((resolve, reject) => {
+        twoHopServer.close((err) => (err ? reject(err) : resolve()));
       });
     }
   });
