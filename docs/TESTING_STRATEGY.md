@@ -40,7 +40,7 @@
 
 6. **Membership:** a removed user cannot rejoin with the old code or link; a client requesting `GUIDE` through a general link is rejected.
 7. **Reload:** same participant after reload, and the next fix is accepted.
-8. **Purge & removal race:** a location checkpoint sent concurrently with Kill Room OR `DELETE /participants/:pid` leaves zero `live_locations` rows for the purged/removed participant, and `DELETE /participants/:pid` returns a valid `rotatedInvite` to the creator.
+8. **Purge & removal race:** a location update UPSERT sent concurrently with Kill Room OR `DELETE /participants/:pid` leaves zero `live_locations` rows for the purged/removed participant, and `DELETE /participants/:pid` returns a valid `rotatedInvite` to the creator.
 9. **Parked phone:** stays `LIVE` for 2 minutes with no movement.
 11. **Frozen GPS:** heartbeats with an old `capturedAt` render `GPS not updating`, never a current position.
 12. **Offline replay:** 30s disconnect, then reconnect: the server receives no buffered fixes.

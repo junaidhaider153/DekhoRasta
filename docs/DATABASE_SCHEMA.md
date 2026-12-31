@@ -185,7 +185,7 @@ ALTER TABLE live_locations
 
 | Table | Active Retention | Purge Trigger |
 | :--- | :--- | :--- |
-| `live_locations` | Rolling latest row ONLY (15s/20s checkpoint) | Deleted immediately on Kill Room, arrival completion, or TTL expiry |
+| `live_locations` | Single rolling latest row ONLY (direct per-update UPSERT; rate-limited 6/10s; zero history table) | Deleted immediately on Kill Room, arrival completion, or TTL expiry |
 | `road_flares`, `guide_waypoints` | Short TTL (15m flares; max 3 active pins) | Deleted immediately on Kill Room or TTL expiry |
 | `trip_invites`, `trip_participants`, `trip_rooms` | Room lifetime plus a 24h scrubbed tombstone | Revoked and scrubbed on end; hard-deleted 24h later |
 | `safety_alerts` | Active room only | Deleted on end (Phase 2 may revisit, `RQ-09`) |

@@ -38,7 +38,7 @@ rastalive/
 │   │           ├── trip-room/                    # Room lifecycle, mode rules, Kill Room, TTL expiry job
 │   │           ├── participant/                  # Ephemeral identity, roles, presence, removal
 │   │           ├── invitation/                   # 192-bit HMAC digests, 6-char lookup codes, revocation
-│   │           ├── location/                     # Plausibility filter, in-memory latest cache, UPSERT checkpoint
+│   │           ├── location/                     # Accuracy/clock gate, rate limiter, guarded per-update live_locations UPSERT
 │   │           ├── realtime/                     # Socket.IO auth, room channels, trip:resync delta handler
 │   │           ├── flare/                        # Durable RoadFlare persistence, idempotency, resolve (receipts after launch)
 │   │           ├── guide-waypoint/               # Temporary pins (max 3 active), TTL expiry
@@ -60,26 +60,29 @@ rastalive/
 
 ## 2. Core Component Designs
 
-### 2.1 Location Ingress & Rolling Checkpoint (`modules/location/locationService.ts`)
+### 2.1 Location Ingress & Guarded Per-Update UPSERT (`modules/location/locationService.ts`)
 
 ```text
-On Socket.IO `location:update` from authenticated socket (participantId, roomId, role from JWT):
-1. Verify role in ['CREATOR', 'TRAVELER'] (VIEWER / GUARDIAN / GUIDE-only cannot emit locations -> trip:error FORBIDDEN). In GUIDE_ME mode, CREATOR may either guide without sharing GPS or opt in to share GPS.
+On Socket.IO `location:update` or headless HTTP `POST /api/v1/trips/:id/location`
+(participantId, roomId, role derived strictly from JWT; serialized per participant via promise queue):
+1. Verify role in ['CREATOR', 'TRAVELER'] (VIEWER / GUARDIAN / GUIDE-only cannot emit locations -> FORBIDDEN). In GUIDE_ME mode, CREATOR may either guide without sharing GPS or opt in to share GPS.
 2. Validate payload with `LocationUpdatePayloadSchema` (Zod 4).
-3. Verify room is CREATED, ACTIVE or ALERTED and not past expires_at (else TRIP_ENDED). Use an in-memory room cache that purge/remove/leave invalidate; no DB read per fix.
-4. Enforce sliding rate limit (max 6 updates per 10s per participant).
-5. Sequence & clock check: reject if `sequence <= lastAccepted.sequence` or `capturedAt > now + 30s`.
-6. Accuracy & plausibility gate:
-   - No previous point: accept up to 500m, marked approximate.
-   - If `accuracyM > 80` otherwise, or `heartbeatOnly`: keep previous coordinates AND previous `capturedAt`, update `receivedAt`, broadcast. `receivedAt` = connection age; `capturedAt` = position age.
-   - If implied speed from previous point > 65 m/s: flag anomaly metadata (do not silently claim anti-spoof).
-7. Attach authoritative `{ participantId, roomId, receivedAt: NOW() }`.
-8. Update in-memory room snapshot and `socket.to("room:<roomId>")` broadcast `trip:location` (not echoed to sender).
-9. Checkpoint persistence: if first fix OR `elapsed >= checkpointMs` (15s highway / 20s slow):
-   UPSERT `live_locations` (setting both `lat/lng` and PostGIS `ST_SetSRID(ST_MakePoint(lng, lat), 4326)::geography`).
-10. Update `trip_participants.last_seen_at = NOW()` (at checkpoint cadence).
+3. Enforce per-participant sliding-window rate limit (max 6 updates per 10s; clients also apply 3s/5s/10s adaptive cadence).
+4. Sequence & clock check: reject if `sequence <= lastAccepted.sequence` or `capturedAt > now + 30s`.
+5. Inside a Prisma transaction, lock BOTH `trip_rooms r` and `trip_participants p` with `FOR SHARE OF r, p`:
+   - Verify room is CREATED, ACTIVE, or ALERTED and `expires_at > NOW()` (else TRIP_ENDED).
+   - Verify participant is `JOINED` (else PARTICIPANT_REMOVED).
+6. Accuracy & plausibility gate (`classifyAccuracy`):
+   - No previous point: reject `heartbeatOnly: true`; accept first fix up to 500m (badged approximate if > 80m).
+   - Subsequent fix with `accuracyM > 80` or `heartbeatOnly`: keep existing PostGIS `geom`, coordinates, and `captured_at`, while refreshing `received_at` and `sequence`.
+7. Directly UPSERT the single rolling `live_locations` row (setting both `lat/lng` and PostGIS
+   `ST_SetSRID(ST_MakePoint(lng, lat), 4326)::geography`) and update `trip_participants.last_seen_at = NOW()`
+   on every accepted update (ADR-029 — no separate periodic DB checkpoint cache; zero location history table).
+8. After COMMIT, broadcast `trip:location` to `room:<roomId>` (`socket.to(...)` for Socket.IO or `io.to(...)`
+   for headless HTTP ingest) with server-attached `receivedAt`, and evaluate `SAFE_TRIP` anomalies asynchronously.
 
-The UPSERT must be guarded on BOTH room AND participant so a concurrent Kill, Expiry, Leave, or Remove cannot be undone:
+The guarded UPSERT pairs `FOR SHARE OF r, p` with `FOR UPDATE` in `purgeRoom()` and participant removal
+so a concurrent Kill, Expiry, Leave, or Remove cannot be undone:
 INSERT INTO live_locations (...)
 SELECT ...
 FROM trip_rooms r
@@ -92,9 +95,9 @@ WHERE r.id = $roomId
 FOR SHARE OF r, p
 ON CONFLICT (participant_id) DO UPDATE SET ...;
 
-`location:stop`: delete the caller's live_locations row and cache entry, then emit
-`trip:location-cleared`. Process one participant's location events in order (a small
-per-participant promise chain) so a slow UPSERT cannot land after the delete.
+`location:stop` / `DELETE /api/v1/trips/:id/location`: delete the caller's `live_locations` row
+under `FOR SHARE OF r, p`, clear in-memory anomaly tracking, and emit `trip:location-cleared`.
+Per-participant promise serialization guarantees a slow UPSERT cannot land after the delete.
 ```
 
 ---

@@ -50,9 +50,9 @@ sequenceDiagram
 
     Note over CarA,CarB: 1) Latest-Value GPS (Replaceable, Never Replayed Stale)
     CarA->>API: location:update (lat, lng, acc, seq)
-    API->>API: Verify JWT + accuracy gate + rate limit
+    API->>API: Verify JWT + accuracy gate + rate limit (6/10s)
+    API->>DB: Guarded UPSERT live_locations (single rolling row, FOR SHARE OF r, p)
     API-->>CarB: trip:location (broadcast immediately)
-    API->>DB: UPSERT live_locations (every 15s/20s checkpoint)
 
     Note over CarA,CarB: 2) Durable Road Flare (Persisted Before Ack + Receipts)
     CarA->>API: roadflare:create (idempotencyKey, FUEL, lat, lng)

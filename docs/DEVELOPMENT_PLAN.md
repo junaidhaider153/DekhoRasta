@@ -39,7 +39,7 @@ Do not share the public URL with real users before T1.10: purge, removal and pri
 | :--- | :---: | :--- | :--- |
 | **T1.1** | 0.5 | (1) `docker compose up -d postgres`, `pnpm db:init` (migration is shipped). (2) Prisma client + `adapter-pg`. (3) Integration test for CHECK, partial unique index, RLS | Constraint tests pass locally and in CI |
 | **T1.2** | 2 | (1) Env + YAML config loader. (2) Session JWT (`jose`). (3) `POST /trips`, `/trips/preview`, `/trips/join`, `GET /:id/state`. (4) Roles from invite; capacity under `FOR UPDATE`; `SAFE_TRIP` → `403` | API tests incl. 16th sender rejected, cross-room `403` |
-| **T1.3** | 2 | (1) Socket auth, `room:`/`participant:` channels, presence. (2) Guarded checkpoint UPSERT, `location:stop`, `trip:resync`, event limits. (3) Delete PoC channel, `/poc/map`, `POC_KEY` | Isolation, reconnect and no-offline-replay tests pass |
+| **T1.3** | 2 | (1) Socket auth, `room:`/`participant:` channels, presence. (2) Guarded per-update `live_locations` UPSERT, `location:stop`, `trip:resync`, event limits. (3) Delete PoC channel, `/poc/map`, `POC_KEY` | Isolation, reconnect and no-offline-replay tests pass |
 | **T1.4** | 2.5 | Web: create (tap map for destination), share link + QR, join with consent line, session persistence, live map, participant strip with distance from you, stop sharing, error states of `CLIENT_SPEC.md` §7 | Create on phone A, join on phone B, both move |
 | **T1.5** | 1.5 | Flares end to end: persist before ack, idempotent retry, resolve, expiry, banner + sound/vibration, hold-to-send `EMERGENCY` | Duplicate send yields one row; offline send retries |
 | **T1.6** | 1.5 | `purgeRoom()` for kill, complete, expiry; sweeper; 24h tombstone delete; Kill and end screens | Purge and race tests pass |

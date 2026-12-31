@@ -13,10 +13,10 @@ accuracy_gate:
 adaptive_cadence:
   highway_min_speed_mps: 4.2                               # > 15 km/h
   highway_broadcast_interval_ms: 3000
-  highway_db_checkpoint_ms: 15000
+  highway_db_checkpoint_ms: 15000                          # Legacy schema field; unused (ADR-029: direct per-update UPSERT)
   slow_min_speed_mps: 0.6                                  # 2-15 km/h
   slow_broadcast_interval_ms: 5000
-  slow_db_checkpoint_ms: 20000
+  slow_db_checkpoint_ms: 20000                             # Legacy schema field; unused (ADR-029: direct per-update UPSERT)
   stationary_displacement_m: 10
   stationary_heartbeat_ms: 10000                           # Timer-driven; MUST stay below live_max_sec (15s)
   refresh_fix_after_ms: 20000                              # No watchPosition callback this long: call getCurrentPosition()
