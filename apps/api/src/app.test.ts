@@ -219,7 +219,13 @@ describe("@rastalive/api health and contract scaffold", () => {
     const twoHopApp = createApp({
       corsOrigin: twoHopConfig.env.corsOrigin,
       config: twoHopConfig,
+      rateLimits: {
+        createTripPerMinute: 1,
+        createTripPerHour: 10,
+      },
     });
+    expect(twoHopApp.get("trust proxy")).toBe(2);
+
     const twoHopServer = http.createServer(twoHopApp);
     await new Promise<void>((resolve) => {
       twoHopServer.listen(0, "127.0.0.1", () => resolve());
@@ -227,23 +233,45 @@ describe("@rastalive/api health and contract scaffold", () => {
     const addr = twoHopServer.address() as AddressInfo;
 
     try {
-      const res = await fetch(`http://127.0.0.1:${addr.port}/health/proxy-check`, {
+      // Confirm temporary /health/proxy-check route is removed.
+      const removedRes = await fetch(`http://127.0.0.1:${addr.port}/health/proxy-check`);
+      expect(removedRes.status).toBe(404);
+
+      // Hop 0 = socket (Render LB), Hop 1 = rightmost XFF (Cloudflare edge), client = 2nd from right.
+      // 1st request for real client 198.51.100.42 passes limiter (400 validation).
+      const r1 = await fetch(`http://127.0.0.1:${addr.port}/api/v1/trips`, {
+        method: "POST",
         headers: {
-          "X-Forwarded-For": "203.0.113.99, 198.51.100.42, 172.68.10.5",
-          "CF-Connecting-IP": "198.51.100.42",
+          "Content-Type": "application/json",
+          "X-Forwarded-For": "203.0.113.1, 198.51.100.42, 172.68.10.5",
         },
+        body: JSON.stringify({}),
       });
-      expect(res.status).toBe(200);
-      const body = (await res.json()) as {
-        resolvedIp: string | null;
-        forwardedCount: number;
-        hasCfConnectingIp: boolean;
-      };
-      // Hop 0 = socket (Render LB), Hop 1 = 172.68.10.5 (Cloudflare edge), client = 198.51.100.42.
-      // Leftmost spoofed IP (203.0.113.99) and Cloudflare edge IP (172.68.10.5) must NOT be chosen.
-      expect(body.resolvedIp).toBe("198.51.100.42");
-      expect(body.forwardedCount).toBe(2);
-      expect(body.hasCfConnectingIp).toBe(true);
+      expect(r1.status).toBe(400);
+
+      // 2nd request with a SPOOFED leftmost IP and different Cloudflare edge IP but SAME real client
+      // must hit the SAME rate-limit bucket (429) — proves spoofing leftmost XFF cannot bypass limits.
+      const r2 = await fetch(`http://127.0.0.1:${addr.port}/api/v1/trips`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Forwarded-For": "203.0.113.99, 198.51.100.42, 172.68.10.99",
+        },
+        body: JSON.stringify({}),
+      });
+      expect(r2.status).toBe(429);
+
+      // 3rd request from a DIFFERENT real client (198.51.100.77) behind the SAME Cloudflare edge IP
+      // (172.68.10.5) must get its own bucket (400, NOT 429) — proves users aren't collapsed onto CF IP.
+      const r3 = await fetch(`http://127.0.0.1:${addr.port}/api/v1/trips`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Forwarded-For": "203.0.113.1, 198.51.100.77, 172.68.10.5",
+        },
+        body: JSON.stringify({}),
+      });
+      expect(r3.status).toBe(400);
     } finally {
       await new Promise<void>((resolve, reject) => {
         twoHopServer.close((err) => (err ? reject(err) : resolve()));

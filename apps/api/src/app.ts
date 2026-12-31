@@ -62,15 +62,6 @@ export function createApp(options: CreateAppOptions): express.Express {
     });
   });
 
-  // Temporary DR-11 live verification probe — remove once Render proxy hop count is confirmed.
-  app.get("/health/proxy-check", (req, res) => {
-    res.status(200).json({
-      resolvedIp: req.ip ?? null,
-      forwardedCount: req.ips.length,
-      hasCfConnectingIp: Boolean(req.headers["cf-connecting-ip"]),
-    });
-  });
-
   app.get("/health/ready", async (_req, res) => {
     try {
       const result = await readinessProbe();
