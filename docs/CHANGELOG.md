@@ -1,4 +1,35 @@
-# Changelog & Verification Baseline — RastaLive Documentation Package
+# Changelog & Verification Baseline — DekhoRasta *(formerly RastaLive)*
+
+## Gap Sweep v1 — Hardening, Hosting Transparency & Docs Alignment (2026-12-30 – 2027-01-01)
+
+* **Abuse, Presence & Socket Hardening (`DR-01`–`DR-04`):** Added hourly per-IP trip creation limit (`rate_limits.create_trip_per_ip_per_hour: 30`), automatic sweeper release of never-connected non-creator seats (`room.never_connected_release_minutes: 10`), offline-by-default REST participants with boot `resetPresence()`, shared 10-per-10s socket control-event rate limiter (`trip:join`, `trip:resync`, `roadflare:resolve`, `guidepin:expire`), and fixed `push-sw.js` notification icon path to `/icon-192.png`.
+* **Hosting Transparency, Privacy & Dependency Hygiene (`DR-06`–`DR-09`):** Documented staying on Render Free (`ADR-028`), added a 3-second slow-request `"Server is waking up..."` notice across web entry/room flows, updated `/privacy` with plain-text contact (`dekhorasta@support`) and verified free-tier backup/log retention facts, resolved high `pnpm audit --prod` advisories (`effect` and `mysql2`) via `pnpm.overrides`, renamed the Render service to `dekhorasta`, and rewrote `docs/DEPLOYMENT.md` for Supabase Free + Render Free + Vercel Hobby.
+* **Client Timeouts, Proxy Hop Fix & Documentation Alignment (`DR-10`–`DR-14`):** Added 75-second cold-start-safe `AbortController` timeouts (zero auto-retries) to `apps/web/src/lib/apiClient.ts`; added configurable `TRUST_PROXY_HOPS` (`2` on Render for Cloudflare edge -> Render LB -> Express, verified live across Wi-Fi and mobile data); aligned `docs/API_DOCUMENTATION.md` with all implemented routes/contracts (`PUT /route`, `/invitations`, `/location`, `/alerts/:alertId/ack`, `/push-subscriptions`); aligned architecture/design docs with direct per-update `live_locations` UPSERTs (`ADR-029`); and updated `README.md`, `CHANGELOG.md`, and policy documentation.
+* **Honest Status:** Real-device field verification (`DR-05` / T2.6) is still pending; `SAFE_TRIP` remains disabled in `configs/trip_policy.yaml`.
+
+---
+
+## Phase 2 — Native Companion Sender & `SAFE_TRIP` Implementation (Code Complete, Feature-Flagged Off — 2026-12-29 – 2026-12-30)
+
+* **`SAFE_TRIP` Backend & Web Guardian View (`T2.3`–`T2.5`):** Implemented individual labeled `SAFE_TRIP_GUARDIAN` 192-bit HMAC invites with redacted listing (`GET /invitations`) and isolated revocation (`DELETE /invitations/:inviteId`), PostGIS `OFF_ROUTE` (`PUT /route`) / `UNPLANNED_STOP` / `LOW_BATTERY` / `SIGNAL_LOST` advisory anomaly evaluator + `POST /alerts/:alertId/ack`, `push_subscriptions` migration (10th RLS-protected table) with Web Push / Expo Push delivery adapter, Web Guardian read-only map view, and `EmergencySheet` (`15`/`1122`/`130` `tel:` helpers).
+* **Native Companion Sender (`T2.1`–`T2.2`):** Scaffolded `apps/mobile-sender` (Expo Development Build, top-level `RASTALIVE_BG_LOCATION` task, EAS build profiles), encrypted `expo-secure-store` session storage, native battery telemetry, headless HTTP `POST`/`DELETE /api/v1/trips/:id/location` with Socket.IO fan-out, and offline-safe Road Flares.
+* **Gate:** `SAFE_TRIP` remains disabled in `configs/trip_policy.yaml` (`403 MODE_NOT_AVAILABLE`) until T2.6 / `DR-05` physical-device locked-screen field tests pass.
+
+---
+
+## Release 0.2 — `GUIDE_ME` Mode & Map-First UX Simplification (2026-12-28)
+
+* Enabled `GUIDE_ME` (`T1.11`) with `GUIDE_JOIN` fragment invites, durable Guide Pins (`guidepin:create` / `guidepin:expire`, max 3 active, `<= 40` chars, 30-min TTL, idempotent retry), and `GuidePinDrawer`.
+* Simplified `/`, `/join`, and `/trip/[roomId]` to 2-tap entry, full-bleed map, collapsible car strip, tap-car direct distance callouts, active-trip resume, and removed Google Maps handoff from the web MVP.
+
+---
+
+## Release 0.1 — Live `CONVOY` Web MVP & Brand Rename to DekhoRasta (2026-12-25 – 2026-12-27)
+
+* Completed Phase 0 Geo-Sync PoC (`T0.0`–`T0.6`, Gate G0 GO with caveats on Android Chrome) and rebranded user-facing UI and documentation to **DekhoRasta** (`ADR-027`).
+* Built and deployed `T1.1`–`T1.10`: Supabase PostGIS + Prisma 7 schema with deny-by-default RLS, HS256 participant JWTs + 192-bit HMAC invites + 6-char short codes, authenticated Socket.IO gateway with guarded PostGIS UPSERT, MapLibre GL 6 glide map, durable Road Flares, unified `purgeRoom()` + sweeper, leave/remove/rotate controls, `helmet` + redacted `pino` logging + `/privacy` + PWA manifest, Playwright mocked-GPS E2E suite, 15-sender load test, and live deploy on Vercel + Render + Supabase.
+
+---
 
 ## v1.4 Deployment Readiness (2026-12-22)
 

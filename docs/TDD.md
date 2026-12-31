@@ -137,7 +137,7 @@ Kill, Complete and TTL expiry all call one function, so they cannot drift apart.
    f. INSERT room_audit_events (action, no coordinates or names).
 3. COMMIT
 4. Evict the in-memory cache, emit trip:killed or trip:ended, disconnectSockets(true).
-5. Sweeper (every 60s and at boot): expire overdue rooms; hard-delete rooms ended > 24h ago (cascade).
+5. Sweeper (every 60s and at boot): expire overdue rooms; release never-connected non-creator seats after `room.never_connected_release_minutes` (10 min, locking rooms before participants with `FOR UPDATE`); hard-delete rooms ended > 24h ago (cascade).
 ```
 
 Expiry is also checked on every request; never rely on the sweeper alone.
@@ -150,7 +150,7 @@ Expiry is also checked on every request; never rely on the sweeper alone.
 - **Remove:** lock participant row `FOR UPDATE`, set `status = 'REMOVED'`, delete their `live_locations` row, disconnect `participant:<id>`, revoke general invites, issue a new short code and invite link, and return `RemoveParticipantResponseSchema` (`rotatedInvite`) to the creator.
 - **Revoke one invite:** also remove the participants whose `invite_id` matches.
 - **Leave:** lock participant row `FOR UPDATE`, set `status = 'LEFT'`, delete their `live_locations` row, disconnect their socket, and return `{ removedParticipantId, action: 'LEFT', rotatedInvite: null }`. If the creator leaves, the room runs until TTL; the UI offers Kill first.
-- **Presence:** a participant is online while at least one of their sockets is connected.
+- **Presence:** newly created/joined participants start offline (`isOnline: false`) until a Socket.IO connection attaches; a participant is online while at least one of their sockets is connected, `resetPresence()` clears stale online flags on server boot, and non-creator seats that never connect or send a fix are released by the sweeper after `room.never_connected_release_minutes` (`10` minutes in `configs/trip_policy.yaml`).
 
 ---
 

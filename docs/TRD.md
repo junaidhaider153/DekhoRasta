@@ -93,7 +93,7 @@ Every dependency below was verified against live npm/official documentation on *
 ---
 
 * **Invite links** carry the token in the URL fragment (`/join#t=…`), never in the path or query.
-* **Hardening:** `trust proxy` behind the host; CORS locked to the web origin; `helmet`; Socket.IO `maxHttpBufferSize` 10 KB; per-socket limits on every client event; JWT verified with a pinned algorithm and participant status re-checked on each request and connect.
+* **Hardening:** `trust proxy` configured via `TRUST_PROXY_HOPS` (`2` on Render for Cloudflare edge + LB; never `true`); per-IP room creation caps (`create_trip_per_ip_per_minute: 10` and `create_trip_per_ip_per_hour: 30` in `configs/trip_policy.yaml`); automatic release of never-connected non-creator seats (`room.never_connected_release_minutes: 10`); CORS locked to the web origin; `helmet`; Socket.IO `maxHttpBufferSize` 10 KB; per-socket limits on every client event (including 10-per-10s shared control-event limit); JWT verified with a pinned algorithm and participant status re-checked on each request and connect.
 * **No stale replay by the transport:** `socket.io-client` buffers normal `emit` calls while disconnected. Send `location:update` with `socket.volatile.emit`, and leave server `connectionStateRecovery` disabled (it would replay missed location broadcasts).
 * **Object-level checks:** every `flareId` / `pinId` in a client event must belong to the caller's room.
 * **Carrier NAT:** many mobile users share one IP, so keep join limits generous and add a global failed-code circuit breaker.
