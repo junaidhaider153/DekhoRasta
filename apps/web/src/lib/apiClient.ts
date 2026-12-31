@@ -24,7 +24,23 @@ import {
 } from "@rastalive/contracts";
 import { z } from "zod";
 
-export type ApiErrorCode = z.infer<typeof ErrorCodeSchema> | "NETWORK_ERROR";
+export type ApiErrorCode =
+  | z.infer<typeof ErrorCodeSchema>
+  | "NETWORK_ERROR"
+  | "REQUEST_TIMEOUT";
+
+/**
+ * Default HTTP timeout for DekhoRasta API calls (75 seconds).
+ * Generous enough to cover a ~50–60s Render Free cold start (ADR-028) without
+ * letting stalled cellular requests hang indefinitely.
+ */
+export const DEFAULT_API_TIMEOUT_MS = 75_000;
+
+export interface ApiRequestOptions {
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  fetchImpl?: typeof fetch;
+}
 
 export class ApiClientError extends Error {
   public readonly status: number;
@@ -121,6 +137,14 @@ export function mapErrorToUiState(code: ApiErrorCode | string): UiErrorState {
         clearSession: false,
         recoverable: true,
       };
+    case "REQUEST_TIMEOUT":
+      return {
+        title: "Request timed out",
+        description:
+          "The server took too long to respond. It may still be waking up or your signal dropped — check your connection and try again.",
+        clearSession: false,
+        recoverable: true,
+      };
     case "NETWORK_ERROR":
       return {
         title: "You appear to be offline",
@@ -179,26 +203,70 @@ export function getApiBaseUrl(): string {
 async function requestJson<T>(
   path: string,
   init: RequestInit,
-  schema: z.ZodType<T>
+  schema: z.ZodType<T>,
+  options?: ApiRequestOptions
 ): Promise<T> {
-  let res: Response;
-  try {
-    res = await fetch(`${getApiBaseUrl()}${path}`, {
-      ...init,
-      headers: {
-        "Content-Type": "application/json",
-        ...(init.headers ?? {}),
-      },
-    });
-  } catch {
-    throw new ApiClientError(0, "NETWORK_ERROR", "Unable to reach the DekhoRasta API.");
+  const fetchFn = options?.fetchImpl ?? fetch;
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_API_TIMEOUT_MS;
+  const controller = new AbortController();
+  let didTimeout = false;
+
+  const externalSignal = options?.signal ?? init.signal ?? undefined;
+  let onExternalAbort: (() => void) | null = null;
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      onExternalAbort = () => controller.abort();
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
   }
 
+  const timer = setTimeout(() => {
+    didTimeout = true;
+    controller.abort();
+  }, timeoutMs);
+
+  let res: Response;
   let json: unknown = null;
   try {
-    json = await res.json();
-  } catch {
-    // Non-JSON response handled below.
+    try {
+      res = await fetchFn(`${getApiBaseUrl()}${path}`, {
+        ...init,
+        signal: controller.signal,
+        headers: {
+          "Content-Type": "application/json",
+          ...(init.headers ?? {}),
+        },
+      });
+    } catch {
+      if (didTimeout) {
+        throw new ApiClientError(
+          0,
+          "REQUEST_TIMEOUT",
+          "The request to DekhoRasta timed out. Please try again."
+        );
+      }
+      throw new ApiClientError(0, "NETWORK_ERROR", "Unable to reach the DekhoRasta API.");
+    }
+
+    try {
+      json = await res.json();
+    } catch {
+      if (didTimeout) {
+        throw new ApiClientError(
+          0,
+          "REQUEST_TIMEOUT",
+          "The request to DekhoRasta timed out while reading the response. Please try again."
+        );
+      }
+      // Non-JSON response handled below.
+    }
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal && onExternalAbort) {
+      externalSignal.removeEventListener("abort", onExternalAbort);
+    }
   }
 
   if (!res.ok) {
@@ -231,41 +299,48 @@ async function requestJson<T>(
 }
 
 export async function createTrip(
-  input: z.input<typeof CreateTripBodySchema>
+  input: z.input<typeof CreateTripBodySchema>,
+  options?: ApiRequestOptions
 ): Promise<z.infer<typeof CreateTripResponseSchema>> {
   const body = CreateTripBodySchema.parse(input);
   return requestJson(
     "/api/v1/trips",
     { method: "POST", body: JSON.stringify(body) },
-    CreateTripResponseSchema
+    CreateTripResponseSchema,
+    options
   );
 }
 
 export async function previewTrip(
-  input: z.input<typeof PreviewTripBodySchema>
+  input: z.input<typeof PreviewTripBodySchema>,
+  options?: ApiRequestOptions
 ): Promise<z.infer<typeof PreviewTripResponseSchema>> {
   const body = PreviewTripBodySchema.parse(input);
   return requestJson(
     "/api/v1/trips/preview",
     { method: "POST", body: JSON.stringify(body) },
-    PreviewTripResponseSchema
+    PreviewTripResponseSchema,
+    options
   );
 }
 
 export async function joinTrip(
-  input: z.input<typeof JoinTripBodySchema>
+  input: z.input<typeof JoinTripBodySchema>,
+  options?: ApiRequestOptions
 ): Promise<z.infer<typeof JoinTripResponseSchema>> {
   const body = JoinTripBodySchema.parse(input);
   return requestJson(
     "/api/v1/trips/join",
     { method: "POST", body: JSON.stringify(body) },
-    JoinTripResponseSchema
+    JoinTripResponseSchema,
+    options
   );
 }
 
 export async function getTripState(
   roomId: string,
-  sessionToken: string
+  sessionToken: string,
+  options?: ApiRequestOptions
 ): Promise<TripSnapshot> {
   return requestJson(
     `/api/v1/trips/${encodeURIComponent(roomId)}/state`,
@@ -273,7 +348,8 @@ export async function getTripState(
       method: "GET",
       headers: { Authorization: `Bearer ${sessionToken}` },
     },
-    TripSnapshotSchema
+    TripSnapshotSchema,
+    options
   );
 }
 
@@ -286,7 +362,8 @@ const EndTripResponseSchema = z.object({
 export async function endTrip(
   roomId: string,
   sessionToken: string,
-  action: "COMPLETE" | "KILL"
+  action: "COMPLETE" | "KILL",
+  options?: ApiRequestOptions
 ): Promise<z.infer<typeof EndTripResponseSchema>> {
   const body = EndTripBodySchema.parse({ action });
   return requestJson(
@@ -296,14 +373,16 @@ export async function endTrip(
       headers: { Authorization: `Bearer ${sessionToken}` },
       body: JSON.stringify(body),
     },
-    EndTripResponseSchema
+    EndTripResponseSchema,
+    options
   );
 }
 
 export async function removeOrLeaveParticipant(
   roomId: string,
   participantId: string,
-  sessionToken: string
+  sessionToken: string,
+  options?: ApiRequestOptions
 ): Promise<z.infer<typeof RemoveParticipantResponseSchema>> {
   return requestJson(
     `/api/v1/trips/${encodeURIComponent(roomId)}/participants/${encodeURIComponent(participantId)}`,
@@ -311,14 +390,16 @@ export async function removeOrLeaveParticipant(
       method: "DELETE",
       headers: { Authorization: `Bearer ${sessionToken}` },
     },
-    RemoveParticipantResponseSchema
+    RemoveParticipantResponseSchema,
+    options
   );
 }
 
 export async function createOrRotateInvite(
   roomId: string,
   sessionToken: string,
-  input: z.input<typeof CreateInviteBodySchema>
+  input: z.input<typeof CreateInviteBodySchema>,
+  options?: ApiRequestOptions
 ): Promise<z.infer<typeof CreateInviteResponseSchema>> {
   const body = CreateInviteBodySchema.parse(input);
   return requestJson(
@@ -328,13 +409,15 @@ export async function createOrRotateInvite(
       headers: { Authorization: `Bearer ${sessionToken}` },
       body: JSON.stringify(body),
     },
-    CreateInviteResponseSchema
+    CreateInviteResponseSchema,
+    options
   );
 }
 
 export async function listInvitations(
   roomId: string,
-  sessionToken: string
+  sessionToken: string,
+  options?: ApiRequestOptions
 ): Promise<z.infer<typeof ListInvitesResponseSchema>> {
   return requestJson(
     `/api/v1/trips/${encodeURIComponent(roomId)}/invitations`,
@@ -342,14 +425,16 @@ export async function listInvitations(
       method: "GET",
       headers: { Authorization: `Bearer ${sessionToken}` },
     },
-    ListInvitesResponseSchema
+    ListInvitesResponseSchema,
+    options
   );
 }
 
 export async function revokeInvitation(
   roomId: string,
   inviteId: string,
-  sessionToken: string
+  sessionToken: string,
+  options?: ApiRequestOptions
 ): Promise<z.infer<typeof RevokeInviteResponseSchema>> {
   return requestJson(
     `/api/v1/trips/${encodeURIComponent(roomId)}/invitations/${encodeURIComponent(inviteId)}`,
@@ -357,7 +442,8 @@ export async function revokeInvitation(
       method: "DELETE",
       headers: { Authorization: `Bearer ${sessionToken}` },
     },
-    RevokeInviteResponseSchema
+    RevokeInviteResponseSchema,
+    options
   );
 }
 
@@ -365,7 +451,8 @@ export async function acknowledgeSafetyAlert(
   roomId: string,
   alertId: string,
   sessionToken: string,
-  action: "ACKNOWLEDGE" | "DISMISS" = "ACKNOWLEDGE"
+  action: "ACKNOWLEDGE" | "DISMISS" = "ACKNOWLEDGE",
+  options?: ApiRequestOptions
 ): Promise<z.infer<typeof AcknowledgeSafetyAlertResponseSchema>> {
   const body = AcknowledgeSafetyAlertBodySchema.parse({ action });
   return requestJson(
@@ -375,14 +462,16 @@ export async function acknowledgeSafetyAlert(
       headers: { Authorization: `Bearer ${sessionToken}` },
       body: JSON.stringify(body),
     },
-    AcknowledgeSafetyAlertResponseSchema
+    AcknowledgeSafetyAlertResponseSchema,
+    options
   );
 }
 
 export async function registerPushSubscription(
   roomId: string,
   sessionToken: string,
-  input: z.input<typeof RegisterPushSubscriptionBodySchema>
+  input: z.input<typeof RegisterPushSubscriptionBodySchema>,
+  options?: ApiRequestOptions
 ): Promise<z.infer<typeof RegisterPushSubscriptionResponseSchema>> {
   const body = RegisterPushSubscriptionBodySchema.parse(input);
   return requestJson(
@@ -392,14 +481,16 @@ export async function registerPushSubscription(
       headers: { Authorization: `Bearer ${sessionToken}` },
       body: JSON.stringify(body),
     },
-    RegisterPushSubscriptionResponseSchema
+    RegisterPushSubscriptionResponseSchema,
+    options
   );
 }
 
 export async function deletePushSubscriptions(
   roomId: string,
   sessionToken: string,
-  input: z.input<typeof DeletePushSubscriptionBodySchema> = {}
+  input: z.input<typeof DeletePushSubscriptionBodySchema> = {},
+  options?: ApiRequestOptions
 ): Promise<z.infer<typeof DeletePushSubscriptionResponseSchema>> {
   const body = DeletePushSubscriptionBodySchema.parse(input);
   return requestJson(
@@ -409,6 +500,7 @@ export async function deletePushSubscriptions(
       headers: { Authorization: `Bearer ${sessionToken}` },
       body: JSON.stringify(body),
     },
-    DeletePushSubscriptionResponseSchema
+    DeletePushSubscriptionResponseSchema,
+    options
   );
 }
